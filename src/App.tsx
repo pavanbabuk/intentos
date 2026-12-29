@@ -400,10 +400,7 @@ export default function App() {
         subAppId: entry.manifest.id,
         origin: 'saved_generated',
         title: entry.manifest.name,
-        eyebrow:
-          entry.tierKind === 'sandboxed'
-            ? 'Saved Micro-App · Tier B Sandbox'
-            : 'Saved Micro-App · Tier A Parametric',
+        eyebrow: 'Your saved tool · launches instantly',
         x: slot.x,
         y: slot.y,
         width: DEFAULT_CARD_WIDTH,
@@ -494,16 +491,13 @@ export default function App() {
                 branchKey: `saved-${canonicalId}`,
                 subAppId: canonicalId,
                 origin: 'saved_generated',
-                eyebrow:
-                  tierKind === 'sandboxed'
-                    ? 'Saved Micro-App · Tier B Sandbox'
-                    : 'Saved Micro-App · Tier A Parametric',
+                eyebrow: 'Your saved tool · launches instantly',
                 graduationDismissed: true,
               }
             : n
         )
       );
-      showToast(`Saved "${target.title}" to local Sub-Apps`);
+      showToast(`"${target.title}" is yours now — saved on this device, works offline`);
     },
     [nodes, showToast]
   );
@@ -807,11 +801,11 @@ export default function App() {
       const rankCitation: Citation = {
         id: `rank-${Date.now()}`,
         label: 'Local Ranker',
-        sourceTitle: `Deterministic 2-Stage Ranker (${rankResult.durationMs.toFixed(2)}ms)`,
+        sourceTitle: 'Why this tool? Matched on your device',
         url: 'local://core/ranker',
         quote: rankResult.noMatch
-          ? `Top score ${rankResult.top?.score.toFixed(1) ?? '0'} fell below threshold 50 → Auto-Tool Synthesizer.`
-          : `Top match "${rankResult.top?.manifest.name}" (${rankResult.top?.manifest.origin}) scored ${rankResult.top?.score.toFixed(1)}/100 → ${rankResult.route}.`,
+          ? 'No built-in or saved tool matched closely, so a new one was composed for you on this device.'
+          : `"${rankResult.top?.manifest.name}" was the closest match for what you asked, chosen locally with no network call.`,
         isLocalReference: true,
         rankBreakdown: rankCitations,
       };
@@ -819,9 +813,7 @@ export default function App() {
       // Stage C Direct Launch for high-confidence native or saved_generated tools
       if (rankResult.route === 'direct_launch' && rankResult.top) {
         const topId = rankResult.top.manifest.id;
-        showToast(
-          `Launched ${rankResult.top.manifest.name} (${rankResult.top.manifest.origin} · score ${rankResult.top.score.toFixed(0)} · ${rankResult.durationMs.toFixed(2)}ms)`
-        );
+        showToast(`Opened ${rankResult.top.manifest.name}`);
         handleLaunchSubAppById(
           topId,
           { initialTier: rankResult.top.manifest.defaultTier },
@@ -887,7 +879,7 @@ export default function App() {
               subAppId: manifest.id,
               origin: 'ephemeral_generated',
               title: sandboxSpec.name,
-              eyebrow: 'Ephemeral Micro-App · Tier B Sandbox',
+              eyebrow: 'New tool · made on this device',
               x: slot.x,
               y: slot.y,
               width: DEFAULT_CARD_WIDTH,
@@ -907,10 +899,10 @@ export default function App() {
               },
             };
             commitNewNode(sbxNode, true);
-            showToast(`Composed "${sandboxSpec.name}" in strict CSP sandbox`);
+            showToast(`Made "${sandboxSpec.name}" for you — pin it to keep it`);
           } else {
             let parametricSpec;
-            let originNote = 'Composed locally (Tier A parametric JSON, zero API calls)';
+            let originNote = 'Made on this device — no network call, no API key';
             if (apiKey) {
               const deepRes = await generateParametricSpecWithDeepSeek({
                 query: trimmed,
@@ -919,10 +911,10 @@ export default function App() {
               });
               parametricSpec = deepRes.spec;
               originNote = deepRes.usedFallback
-                ? 'DeepSeek schema fell back cleanly to local Tier A composer'
+                ? 'Made on this device (online composer unavailable, local fallback used)'
                 : deepRes.usedRepairRetry
-                ? 'Composed via DeepSeek (1 silent schema repair retry)'
-                : 'Composed via DeepSeek strict JSON schema';
+                ? 'Composed with your DeepSeek key'
+                : 'Composed with your DeepSeek key';
             } else {
               await waitStep(220);
               parametricSpec = composeLocalParametricSpec(trimmed);
@@ -954,7 +946,7 @@ export default function App() {
               subAppId: manifest.id,
               origin: 'ephemeral_generated',
               title: parametricSpec.name,
-              eyebrow: 'Ephemeral Micro-App · Tier A Parametric',
+              eyebrow: 'New tool · made on this device',
               x: slot.x,
               y: slot.y,
               width: DEFAULT_CARD_WIDTH,
@@ -975,7 +967,7 @@ export default function App() {
               },
             };
             commitNewNode(paramNode, true);
-            showToast(`Composed "${parametricSpec.name}" · pin to save locally`);
+            showToast(`Made "${parametricSpec.name}" for you — pin it to keep it`);
           }
           setFetchStage('idle');
         } catch (err) {
@@ -1525,7 +1517,13 @@ export default function App() {
           />
         ) : null;
       case 'fog-clear-demo':
-        return <FogClearDemoApp node={node} tier={tier} />;
+        return (
+          <FogClearDemoApp
+            node={node}
+            tier={tier}
+            onCameraStopped={() => showToast('Camera off. Nothing was recorded.')}
+          />
+        );
       default:
         return (
           <SynthesisBranchApp
@@ -1643,7 +1641,7 @@ export default function App() {
       {expanded?.tier !== 'fullbleed' && (
         <CommandPill
           inputRef={commandInputRef}
-          hasActiveNode={Boolean(activeNodeId)}
+          activeNodeTitle={nodes.find((n) => n.id === activeNodeId)?.title ?? null}
           fetchStage={fetchStage}
           onSubmitPrompt={(text) => void handleSubmitPrompt(text)}
           onCancel={handleCancelSynthesis}

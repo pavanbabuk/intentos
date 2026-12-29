@@ -84,7 +84,7 @@ export function CardShell({
     containerClass += `relative w-full rounded-2xl border bg-[var(--bg-card)] ${
       isActive
         ? 'border-[var(--accent-teal-border)] shadow-[var(--shadow-card-active)] opacity-100'
-        : 'border-[var(--border-card)] shadow-[var(--shadow-card)] opacity-100'
+        : 'border-[var(--border-card)] shadow-[var(--shadow-card)] opacity-[0.78]'
     }`;
   } else {
     // Desktop Tier 1 canvas card — positioned in viewport coords directly so fixed Tier 2/3 never trap inside transformed parent
@@ -92,7 +92,7 @@ export function CardShell({
     style.transform = `translate3d(${Math.round(camera.panX + node.x * camera.zoom)}px, ${Math.round(camera.panY + node.y * camera.zoom)}px, 0) scale(${camera.zoom})`;
     style.transformOrigin = '0 0';
     containerClass += `fixed top-0 left-0 ${isActive ? 'z-[20]' : 'z-[10]'} ${
-      isActive ? 'opacity-100' : 'opacity-[0.55] hover:opacity-[0.88]'
+      isActive ? 'opacity-100' : 'opacity-[0.55] saturate-[0.65] hover:opacity-[0.9] hover:saturate-100'
     }`;
   }
 
@@ -299,7 +299,7 @@ export function CardShell({
                     }`}
                   >
                     <span className="font-medium text-[var(--accent-teal-ink)]">
-                      Save &ldquo;{node.title}&rdquo; to your local Sub-Apps?
+                      Make &ldquo;{node.title}&rdquo; yours — saved on this device, launches instantly, works offline.
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -311,7 +311,7 @@ export function CardShell({
                         }}
                         className="rounded-full bg-[var(--accent-teal)] px-3 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-teal-hover)]"
                       >
-                        Save Locally
+                        Save locally
                       </button>
                       <button
                         type="button"
@@ -322,7 +322,7 @@ export function CardShell({
                         }}
                         className="rounded-full border border-[var(--accent-teal-border)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
                       >
-                        Keep Ephemeral
+                        Not now
                       </button>
                     </div>
                   </div>

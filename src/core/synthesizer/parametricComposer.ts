@@ -174,7 +174,7 @@ export function composeLocalParametricSpec(query: string): ParametricToolSpec {
       schemaVersion: 1,
       id: `gen.mortgage-${slug.slice(0, 24)}`,
       name: mortgageTitle,
-      subtitle: 'Compare monthly payment, extra-principal payoff acceleration, and lifetime interest.',
+      subtitle: 'Example numbers — drag the sliders to match your loan. Compare monthly payment, extra-principal payoff, and lifetime interest.',
       formulaKind: 'amortization',
       triggers: Array.from(new Set([...triggers, 'mortgage', 'loan', 'break-even', 'interest'])),
       sliders: [
@@ -342,7 +342,7 @@ export function composeLocalParametricSpec(query: string): ParametricToolSpec {
     schemaVersion: 1,
     id: `gen.decision-${slug.slice(0, 24)}`,
     name: isDecision ? `Decision Matrix: ${cleanLabel}` : `Custom Brief: ${cleanLabel}`,
-    subtitle: 'Ephemeral Tier A parametric workbench composed locally—adjust weights, score options, and pin to graduate.',
+    subtitle: 'Made on this device — adjust the weights, score your options, and pin it to keep it.',
     formulaKind: isDecision ? 'decision_weights' : 'compound_growth',
     triggers,
     sliders: [

@@ -6,6 +6,8 @@ import { useStateBusChannel } from '../../core/stateBus';
 interface FogClearDemoAppProps {
   node: CanvasNode;
   tier?: SurfaceTier;
+  /** Fired only when a live camera stream was actually stopped. */
+  onCameraStopped?: () => void;
 }
 
 const CANVAS_W = 960;
@@ -35,7 +37,7 @@ export function stopMediaStream(
  * calibration scene beneath a wipeable condensation fog layer. Optionally
  * accepts live local webcam frames with graceful fallback when unavailable.
  */
-export function FogClearDemoApp({ node, tier = 'canvas' }: FogClearDemoAppProps) {
+export function FogClearDemoApp({ node, tier = 'canvas', onCameraStopped }: FogClearDemoAppProps) {
   const sceneRef = useRef<HTMLCanvasElement>(null);
   const fogRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -140,10 +142,11 @@ export function FogClearDemoApp({ node, tier = 'canvas' }: FogClearDemoAppProps)
     stopMediaStream(streamRef.current, videoRef.current);
     streamRef.current = null;
     setCameraActive(false);
+    onCameraStopped?.();
     setCameraNote(null);
     const ctx = sceneRef.current?.getContext('2d');
     if (ctx) drawProceduralScene(ctx);
-  }, [drawProceduralScene]);
+  }, [drawProceduralScene, onCameraStopped]);
 
   useEffect(() => {
     const sceneCanvas = sceneRef.current;
@@ -240,7 +243,7 @@ export function FogClearDemoApp({ node, tier = 'canvas' }: FogClearDemoAppProps)
     }
     const launchTier = tierRef.current;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } } });
       // Guard race: if user exited Full-Bleed/Sheet or unmounted while permission prompt was open, stop immediately
       if (!mountedRef.current || (launchTier === 'fullbleed' && tierRef.current !== 'fullbleed')) {
         stopMediaStream(stream, null);
@@ -314,6 +317,18 @@ export function FogClearDemoApp({ node, tier = 'canvas' }: FogClearDemoAppProps)
       >
         {revealedPct}% clear
       </div>
+      {cameraActive && (
+        <div
+          data-testid="camera-on-indicator"
+          role="status"
+          className={`pointer-events-none absolute flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm ${
+            isFullBleed ? 'top-16 left-4' : 'top-2.5 left-2.5'
+          }`}
+        >
+          <span className="h-2 w-2 rounded-full bg-red-400 motion-safe:animate-pulse" aria-hidden="true" />
+          Camera on · on-device only
+        </div>
+      )}
     </div>
   );
 
@@ -411,10 +426,10 @@ export function FogClearDemoApp({ node, tier = 'canvas' }: FogClearDemoAppProps)
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-medium transition ${
                 isFullBleed
                   ? cameraActive
-                    ? 'border-[#51b2af] bg-[#152e2d]/90 text-[#8fd9d7]'
+                    ? 'border-red-400/70 bg-red-600/90 font-semibold text-white hover:bg-red-600'
                     : 'border-white/20 bg-white/10 text-white hover:bg-white/20'
                   : cameraActive
-                  ? 'border-[var(--accent-teal)] bg-[var(--accent-teal-soft)] text-[var(--accent-teal-ink)]'
+                  ? 'border-red-300 bg-red-50 font-semibold text-red-700 hover:bg-red-100'
                   : 'border-[var(--border-card)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
               }`}
             >
@@ -433,13 +448,26 @@ export function FogClearDemoApp({ node, tier = 'canvas' }: FogClearDemoAppProps)
                 }
               >
                 <Radio className="h-2.5 w-2.5" />
-                Dehaze: {busVisibility.dehazePreset} ({busVisibility.fogDensityPct}%)
+                Synced visibility · {busVisibility.fogDensityPct}% fog
               </span>
             )}
-            <span>100% local canvas processing</span>
+            <span>Runs on this device · nothing recorded</span>
           </div>
         </div>
 
+        {(cameraActive || isFullBleed) && (
+          <p
+            data-testid="fog-trust-note"
+            className={
+              isFullBleed
+                ? 'text-[11.5px] text-white/80'
+                : 'text-[11.5px] text-[var(--text-muted)]'
+            }
+          >
+            Same frame, enhanced by wiping — not a substitute for visibility. Don&rsquo;t use while driving.
+            Back, Esc, or Stop Camera cuts the camera instantly.
+          </p>
+        )}
         {cameraNote && (
           <p
             className={
