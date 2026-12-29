@@ -1,0 +1,1090 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import {
+  clearWorkspace,
+  createDefaultWorkspace,
+  exportWorkspaceJson,
+  loadApiKey,
+  loadWorkspace,
+  saveApiKey,
+  saveWorkspace,
+} from './core/storage';
+import {
+  computeFitCamera,
+  computeFocusCamera,
+  DEFAULT_CARD_WIDTH,
+  enforceUnpinnedCap,
+  findOpenSlot,
+  getNodeHeightEstimate,
+  resolveOverlaps,
+  slugifyBranchKey,
+  tidyLayout,
+} from './core/layout';
+import { createBranchNode, createStarterNode, nextNodeId } from './core/starterData';
+import { isLikelyUrl, synthesizeWithDeepSeek, tryFetchReadableUrl } from './core/deepseek';
+import { matchSubAppByPrompt } from './core/subapp';
+import type {
+  ActiveCitationState,
+  CameraState,
+  CanvasNode,
+  Citation,
+  EdgeBranch,
+  FetchStage,
+  NodeKind,
+  SurfaceTier,
+  ThemeMode,
+  WorkspaceState,
+} from './core/types';
+import { Header } from './components/Header';
+import { WelcomeState } from './components/WelcomeState';
+import { CommandPill } from './components/CommandPill';
+import { CardShell } from './components/CardShell';
+import { WhyPopover } from './components/WhyPopover';
+import { DissolvedPill } from './components/DissolvedPill';
+import { ApiKeyModal } from './components/ApiKeyModal';
+import { GpuCompareApp } from './components/subapps/GpuCompareApp';
+import { BatteryCompareApp } from './components/subapps/BatteryCompareApp';
+import { CsvSimulatorApp } from './components/subapps/CsvSimulatorApp';
+import { FogClearDemoApp } from './components/subapps/FogClearDemoApp';
+import { SynthesisBranchApp } from './components/subapps/SynthesisBranchApp';
+
+interface ExpandedState {
+  nodeId: string;
+  tier: Exclude<SurfaceTier, 'canvas'>;
+}
+
+function useIsMobile(): boolean {
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const update = () => setIsMobile(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+  return isMobile;
+}
+
+interface ActiveViewTransition {
+  finished: Promise<void>;
+  ready?: Promise<void>;
+  updateCallbackDone?: Promise<void>;
+  skipTransition?: () => void;
+}
+
+let activeViewTransition: ActiveViewTransition | null = null;
+
+function runWithViewTransition(update: () => void): void {
+  const doc = document as Document & {
+    startViewTransition?: (cb: () => void) => ActiveViewTransition;
+  };
+  const reduced =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (typeof doc.startViewTransition === 'function' && !reduced) {
+    try {
+      activeViewTransition?.skipTransition?.();
+      const vt = doc.startViewTransition(() => {
+        flushSync(update);
+      });
+      activeViewTransition = vt;
+      vt.ready?.catch(() => {});
+      vt.updateCallbackDone?.catch(() => {});
+      vt.finished
+        .catch(() => {})
+        .finally(() => {
+          if (activeViewTransition === vt) activeViewTransition = null;
+        });
+      return;
+    } catch {
+      // Fallback cleanly
+    }
+  }
+  update();
+}
+
+export default function App() {
+  const isMobile = useIsMobile();
+  const initialRef = useRef<WorkspaceState | null>(null);
+  if (!initialRef.current) {
+    initialRef.current = loadWorkspace();
+  }
+
+  const [theme, setTheme] = useState<ThemeMode>(initialRef.current.theme);
+  const [nodes, setNodes] = useState<CanvasNode[]>(initialRef.current.nodes);
+  const [dissolvedNodes, setDissolvedNodes] = useState<CanvasNode[]>(
+    initialRef.current.dissolvedNodes
+  );
+  const [activeNodeId, setActiveNodeId] = useState<string | null>(
+    initialRef.current.activeNodeId
+  );
+  const [camera, setCamera] = useState<CameraState>(initialRef.current.camera);
+  const [expanded, setExpanded] = useState<ExpandedState | null>(null);
+  const [activeCitation, setActiveCitation] = useState<ActiveCitationState | null>(null);
+  const [pulsingNodeId, setPulsingNodeId] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState<string>(() => loadApiKey());
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
+  const [fetchStage, setFetchStage] = useState<FetchStage>('idle');
+  const [toast, setToast] = useState<string | null>(null);
+  const [windowDragOver, setWindowDragOver] = useState(false);
+
+  const commandInputRef = useRef<HTMLInputElement>(null);
+  const measuredHeightsRef = useRef<Record<string, number>>({});
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+  } | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  const triggerPulse = useCallback((nodeId: string) => {
+    setPulsingNodeId(nodeId);
+    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = window.setTimeout(() => setPulsingNodeId(null), 980);
+  }, []);
+
+  // Apply theme attribute to document root
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+
+  // Persist versioned workspace state (schemaVersion: 1; API key excluded)
+  useEffect(() => {
+    saveWorkspace({
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      theme,
+      nodes,
+      dissolvedNodes,
+      activeNodeId,
+      camera,
+    });
+  }, [theme, nodes, dissolvedNodes, activeNodeId, camera]);
+
+  const openBranchKeys = useMemo(() => new Set(nodes.map((n) => n.branchKey)), [nodes]);
+
+  const fitNodes = useCallback((targetNodes: CanvasNode[]) => {
+    if (targetNodes.length === 0) {
+      setCamera({ panX: 0, panY: 0, zoom: 1 });
+      return;
+    }
+    const cam = computeFitCamera(
+      targetNodes,
+      window.innerWidth,
+      window.innerHeight,
+      measuredHeightsRef.current
+    );
+    setCamera(cam);
+  }, []);
+
+  // Re-fit on initial load when restoring saved nodes
+  useEffect(() => {
+    if (!isMobile && initialRef.current && initialRef.current.nodes.length > 0) {
+      fitNodes(initialRef.current.nodes);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const focusAndDeduplicate = useCallback(
+    (existing: CanvasNode, message?: string) => {
+      setActiveNodeId(existing.id);
+      if (!isMobile) {
+        setCamera((prev) =>
+          computeFocusCamera(
+            existing,
+            prev,
+            window.innerWidth,
+            window.innerHeight,
+            measuredHeightsRef.current
+          )
+        );
+      } else {
+        const el = document.querySelector(`[data-node-id="${existing.id}"]`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      triggerPulse(existing.id);
+      if (message) showToast(message);
+    },
+    [isMobile, showToast, triggerPulse]
+  );
+
+  const commitNewNode = useCallback(
+    (node: CanvasNode, shouldFit = true) => {
+      const combined = [...nodes, node];
+      const { nodes: capped, dissolved, pruned } = enforceUnpinnedCap(combined, dissolvedNodes);
+      const resolved = isMobile ? capped : resolveOverlaps(capped, measuredHeightsRef.current);
+
+      setNodes(resolved);
+      setDissolvedNodes(dissolved);
+      setActiveNodeId(node.id);
+      if (pruned.length > 0) {
+        showToast(`Moved "${pruned[0].title.slice(0, 34)}…" to Recent / Dissolved`);
+      }
+      if (shouldFit && !isMobile) {
+        window.requestAnimationFrame(() => {
+          fitNodes(resolved);
+        });
+      }
+    },
+    [dissolvedNodes, fitNodes, isMobile, nodes, showToast]
+  );
+
+  const handleLaunchStarter = useCallback(
+    (kind: NodeKind) => {
+      const branchKey = `starter-${kind}`;
+      const existing = nodes.find((n) => n.branchKey === branchKey);
+      if (existing) {
+        focusAndDeduplicate(existing, 'Already open — focused existing card');
+        return;
+      }
+      const parent = nodes.find((n) => n.id === activeNodeId);
+      const slot = findOpenSlot(
+        nodes,
+        DEFAULT_CARD_WIDTH,
+        640,
+        measuredHeightsRef.current,
+        parent
+      );
+      const newNode = createStarterNode(kind, slot.x, slot.y);
+      commitNewNode(newNode, true);
+    },
+    [activeNodeId, commitNewNode, focusAndDeduplicate, nodes]
+  );
+
+  const handleOpenBranch = useCallback(
+    (parent: CanvasNode, branch: EdgeBranch) => {
+      const existing = nodes.find((n) => n.branchKey === branch.branchKey);
+      if (existing) {
+        focusAndDeduplicate(existing, 'Already open — jumped to card');
+        return;
+      }
+      // If branch is sitting in dissolved, notify or spawn fresh cleanly
+      const estH = 480;
+      const slot = findOpenSlot(
+        nodes,
+        DEFAULT_CARD_WIDTH,
+        estH,
+        measuredHeightsRef.current,
+        parent
+      );
+      const newNode = createBranchNode({
+        parent,
+        label: branch.label,
+        branchKey: branch.branchKey,
+        kind: branch.kind,
+        x: slot.x,
+        y: slot.y,
+      });
+      commitNewNode(newNode, true);
+    },
+    [commitNewNode, focusAndDeduplicate, nodes]
+  );
+
+  const handleSteer = useCallback(
+    (kind: 'go-deeper' | 'counterpoints' | 'steps', label: string) => {
+      const parent = nodes.find((n) => n.id === activeNodeId) || nodes[nodes.length - 1];
+      if (!parent) {
+        // Zero-friction: steering from empty welcome launches GPU starter first or creates brief
+        handleLaunchStarter('gpu-compare');
+        return;
+      }
+      const key = slugifyBranchKey(`${parent.branchKey}-${kind}`);
+      const existing = nodes.find((n) => n.branchKey === key);
+      if (existing) {
+        focusAndDeduplicate(existing, `Already open — jumped to ${label}`);
+        return;
+      }
+      handleOpenBranch(parent, {
+        branchKey: key,
+        label: `${label}: ${parent.eyebrow.split('·')[0].trim()}`,
+        kind,
+      });
+    },
+    [activeNodeId, focusAndDeduplicate, handleLaunchStarter, handleOpenBranch, nodes]
+  );
+
+  const handleManualTextSynthesis = useCallback(
+    async (nodeId: string, text: string, sourceLabel = 'Pasted text') => {
+      const target = nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+
+      if (!apiKey) {
+        const words = text.trim().split(/\s+/).length;
+        const snippet = text.trim().slice(0, 240);
+        const citId = `manual-${Date.now()}`;
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === nodeId
+              ? {
+                  ...n,
+                  eyebrow: `Local Excerpt · ${sourceLabel}`,
+                  citations: [
+                    {
+                      id: citId,
+                      label: sourceLabel,
+                      sourceTitle: sourceLabel,
+                      url: 'local://pasted-input',
+                      quote: snippet + (text.length > 240 ? '…' : ''),
+                      isLocalReference: true,
+                    },
+                  ],
+                  payload: {
+                    subtitle: `Grounded ${words} words locally with zero external calls. Add a DeepSeek API key anytime for structured extraction.`,
+                    originNote: 'Local fallback synthesis — 100% private.',
+                    summaryBullets: [
+                      { text: snippet + (text.length > 240 ? '…' : ''), citationId: citId },
+                      { text: 'Use Go Deeper, Counterpoints, or Just the Steps below to explore angles around this text.' },
+                    ],
+                    needsManualInput: false,
+                  },
+                }
+              : n
+          )
+        );
+        showToast(`Loaded ${words} words locally`);
+        return;
+      }
+
+      try {
+        setFetchStage('extracting');
+        const result = await synthesizeWithDeepSeek({
+          apiKey,
+          query: target.title,
+          sourceUrl: target.payload?.blockedUrl,
+          sourceText: text,
+          onStage: setFetchStage,
+        });
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === nodeId
+              ? {
+                  ...n,
+                  title: result.title,
+                  eyebrow: result.eyebrow,
+                  citations: result.citations,
+                  contradiction: result.payload.contradiction,
+                  branches: result.branches,
+                  payload: result.payload,
+                }
+              : n
+          )
+        );
+        if (result.usedRepairRetry) {
+          showToast('Recovered cleanly via silent JSON repair');
+        }
+        window.setTimeout(() => setFetchStage('idle'), 900);
+      } catch (err) {
+        setFetchStage('error');
+        const message = err instanceof Error ? err.message : 'Synthesis failed';
+        setNodes((prev) =>
+          prev.map((n) =>
+            n.id === nodeId && n.payload
+              ? { ...n, payload: { ...n.payload, errorMessage: message, needsManualInput: true } }
+              : n
+          )
+        );
+      }
+    },
+    [apiKey, nodes, showToast]
+  );
+
+  const handleSubmitPrompt = useCallback(
+    async (raw: string) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return;
+
+      // URL workflow with staged progress & resilient fallback
+      if (isLikelyUrl(trimmed)) {
+        const key = slugifyBranchKey(`url-${trimmed}`);
+        const existing = nodes.find((n) => n.branchKey === key);
+        if (existing) {
+          focusAndDeduplicate(existing, 'URL card already open');
+          return;
+        }
+        const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 480, measuredHeightsRef.current);
+
+        if (!apiKey) {
+          const fallbackNode: CanvasNode = {
+            id: nextNodeId('url'),
+            branchKey: key,
+            kind: 'url-synthesis',
+            subAppId: 'url-synthesis',
+            title: `Source queued: ${trimmed.replace(/^https?:\/\//i, '').slice(0, 48)}`,
+            eyebrow: 'URL Fallback · No API Key',
+            x: slot.x,
+            y: slot.y,
+            width: DEFAULT_CARD_WIDTH,
+            pinned: false,
+            createdAt: Date.now(),
+            citations: [],
+            branches: [
+              { branchKey: slugifyBranchKey(`${key}-steps`), label: 'Just the Steps', kind: 'steps' },
+            ],
+            payload: {
+              subtitle: 'Paste the article text or drop a local .csv / .md / .txt file below—or add a DeepSeek key to extract automatically.',
+              summaryBullets: [],
+              blockedUrl: trimmed,
+              needsManualInput: true,
+            },
+          };
+          commitNewNode(fallbackNode, true);
+          return;
+        }
+
+        // Key is set — run staged URL fetch + DeepSeek synthesis
+        setFetchStage('reading');
+        let readableText: string | null = null;
+        try {
+          readableText = await tryFetchReadableUrl(trimmed);
+        } catch {
+          readableText = null;
+        }
+
+        if (!readableText) {
+          setFetchStage('error');
+          const fallbackNode: CanvasNode = {
+            id: nextNodeId('url'),
+            branchKey: key,
+            kind: 'url-synthesis',
+            subAppId: 'url-synthesis',
+            title: `Blocked or paywalled: ${trimmed.replace(/^https?:\/\//i, '').slice(0, 44)}`,
+            eyebrow: 'URL Fallback · Paste or Drop',
+            x: slot.x,
+            y: slot.y,
+            width: DEFAULT_CARD_WIDTH,
+            pinned: false,
+            createdAt: Date.now(),
+            citations: [],
+            branches: [],
+            payload: {
+              subtitle: 'The browser could not fetch that origin directly (CORS / paywall). Paste its text or drop a file right here to continue.',
+              summaryBullets: [],
+              blockedUrl: trimmed,
+              needsManualInput: true,
+            },
+          };
+          commitNewNode(fallbackNode, true);
+          window.setTimeout(() => setFetchStage('idle'), 1200);
+          return;
+        }
+
+        try {
+          const result = await synthesizeWithDeepSeek({
+            apiKey,
+            query: trimmed,
+            sourceUrl: trimmed,
+            sourceText: readableText,
+            onStage: setFetchStage,
+          });
+          const synthNode: CanvasNode = {
+            id: nextNodeId('url'),
+            branchKey: key,
+            kind: 'url-synthesis',
+            subAppId: 'url-synthesis',
+            title: result.title,
+            eyebrow: result.eyebrow,
+            x: slot.x,
+            y: slot.y,
+            width: DEFAULT_CARD_WIDTH,
+            pinned: false,
+            createdAt: Date.now(),
+            citations: result.citations,
+            contradiction: result.payload.contradiction,
+            branches: result.branches,
+            payload: result.payload,
+          };
+          commitNewNode(synthNode, true);
+          window.setTimeout(() => setFetchStage('idle'), 900);
+        } catch (err) {
+          setFetchStage('error');
+          showToast(err instanceof Error ? err.message : 'DeepSeek synthesis failed');
+          window.setTimeout(() => setFetchStage('idle'), 1600);
+        }
+        return;
+      }
+
+      // Check native sub-app trigger match first (works 100% locally!)
+      const matched = matchSubAppByPrompt(trimmed);
+      if (
+        matched &&
+        (matched.id === 'gpu-compare' ||
+          matched.id === 'battery-compare' ||
+          matched.id === 'csv-simulator' ||
+          matched.id === 'fog-clear-demo')
+      ) {
+        handleLaunchStarter(matched.id);
+        return;
+      }
+
+      // Open-ended query with DeepSeek if key present, else local contextual branch
+      const key = slugifyBranchKey(trimmed);
+      const existing = nodes.find((n) => n.branchKey === key);
+      if (existing) {
+        focusAndDeduplicate(existing, 'Already open — focused card');
+        return;
+      }
+
+      const parent = nodes.find((n) => n.id === activeNodeId);
+      const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 480, measuredHeightsRef.current, parent);
+
+      if (apiKey) {
+        try {
+          setFetchStage('reading');
+          const result = await synthesizeWithDeepSeek({
+            apiKey,
+            query: trimmed,
+            onStage: setFetchStage,
+          });
+          const node: CanvasNode = {
+            id: nextNodeId('ds'),
+            branchKey: key,
+            kind: 'synthesis-branch',
+            subAppId: 'branch-synthesis',
+            title: result.title,
+            eyebrow: result.eyebrow,
+            x: slot.x,
+            y: slot.y,
+            width: DEFAULT_CARD_WIDTH,
+            pinned: false,
+            createdAt: Date.now(),
+            parentId: parent?.id,
+            citations: result.citations,
+            contradiction: result.payload.contradiction,
+            branches: result.branches,
+            payload: result.payload,
+          };
+          commitNewNode(node, true);
+          window.setTimeout(() => setFetchStage('idle'), 900);
+          return;
+        } catch (err) {
+          setFetchStage('error');
+          showToast(err instanceof Error ? err.message : 'DeepSeek call failed — opened local note');
+          window.setTimeout(() => setFetchStage('idle'), 1400);
+        }
+      }
+
+      const localNode = createBranchNode({
+        parent,
+        label: trimmed,
+        branchKey: key,
+        kind: 'go-deeper',
+        x: slot.x,
+        y: slot.y,
+      });
+      commitNewNode(localNode, true);
+    },
+    [activeNodeId, apiKey, commitNewNode, focusAndDeduplicate, handleLaunchStarter, nodes, showToast]
+  );
+
+  const handleAttachFile = useCallback(
+    async (file: File) => {
+      const ext = file.name.split('.').pop()?.toLowerCase();
+      if (ext === 'csv') {
+        handleLaunchStarter('csv-simulator');
+        showToast(`Loaded CSV workbench — drop "${file.name}" inside or click Load CSV`);
+        return;
+      }
+      const text = await file.text().catch(() => '');
+      if (!text.trim()) {
+        showToast('Could not read file text');
+        return;
+      }
+      const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 480, measuredHeightsRef.current);
+      const citId = `file-${Date.now()}`;
+      const newNode: CanvasNode = {
+        id: nextNodeId('file'),
+        branchKey: slugifyBranchKey(`file-${file.name}`),
+        kind: 'url-synthesis',
+        subAppId: 'url-synthesis',
+        title: file.name,
+        eyebrow: `Local File · ${ext?.toUpperCase() || 'TEXT'}`,
+        x: slot.x,
+        y: slot.y,
+        width: DEFAULT_CARD_WIDTH,
+        pinned: false,
+        createdAt: Date.now(),
+        citations: [
+          {
+            id: citId,
+            label: file.name,
+            sourceTitle: file.name,
+            url: `local://file/${file.name}`,
+            quote: text.trim().slice(0, 260) + (text.length > 260 ? '…' : ''),
+            isLocalReference: true,
+          },
+        ],
+        branches: [
+          { branchKey: slugifyBranchKey(`${file.name}-counterpoints`), label: 'Counterpoints', kind: 'counterpoints' },
+          { branchKey: slugifyBranchKey(`${file.name}-steps`), label: 'Just the Steps', kind: 'steps' },
+        ],
+        payload: {
+          subtitle: `Read ${text.trim().split(/\s+/).length} words locally from ${file.name}.`,
+          originNote: 'Zero upload — parsed directly in browser.',
+          summaryBullets: [
+            { text: text.trim().slice(0, 260) + (text.length > 260 ? '…' : ''), citationId: citId },
+          ],
+          rawSourceText: text,
+        },
+      };
+      commitNewNode(newNode, true);
+    },
+    [commitNewNode, handleLaunchStarter, nodes, showToast]
+  );
+
+  const handleTogglePin = useCallback((nodeId: string) => {
+    setNodes((prev) =>
+      prev.map((n) => (n.id === nodeId ? { ...n, pinned: !n.pinned } : n))
+    );
+  }, []);
+
+  const handleDissolveNode = useCallback(
+    (nodeId: string) => {
+      const target = nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+      const remaining = nodes.filter((n) => n.id !== nodeId);
+      setNodes(remaining);
+      setDissolvedNodes((d) => [target, ...d.filter((x) => x.id !== nodeId)].slice(0, 12));
+      if (activeNodeId === nodeId) {
+        setActiveNodeId(remaining[remaining.length - 1]?.id ?? null);
+      }
+      if (expanded?.nodeId === nodeId) setExpanded(null);
+    },
+    [activeNodeId, expanded, nodes]
+  );
+
+  const handleRestoreNode = useCallback(
+    (nodeId: string) => {
+      const target = dissolvedNodes.find((d) => d.id === nodeId);
+      if (!target) return;
+
+      const remainingDissolved = dissolvedNodes.filter((d) => d.id !== nodeId);
+      const slot = findOpenSlot(
+        nodes,
+        target.width || DEFAULT_CARD_WIDTH,
+        getNodeHeightEstimate(target, measuredHeightsRef.current),
+        measuredHeightsRef.current
+      );
+      const restored: CanvasNode = { ...target, x: slot.x, y: slot.y, createdAt: Date.now() };
+      const { nodes: capped, dissolved: updatedDissolved } = enforceUnpinnedCap(
+        [...nodes, restored],
+        remainingDissolved
+      );
+      const resolved = isMobile ? capped : resolveOverlaps(capped, measuredHeightsRef.current);
+
+      setNodes(resolved);
+      setDissolvedNodes(updatedDissolved);
+      setActiveNodeId(restored.id);
+      triggerPulse(restored.id);
+      if (!isMobile) {
+        window.requestAnimationFrame(() => fitNodes(resolved));
+      }
+      showToast(`Restored "${restored.title.slice(0, 32)}…"`);
+    },
+    [dissolvedNodes, fitNodes, isMobile, nodes, showToast, triggerPulse]
+  );
+
+  const handleSetTier = useCallback((nodeId: string, tier: SurfaceTier) => {
+    runWithViewTransition(() => {
+      setActiveCitation(null);
+      if (tier === 'canvas') {
+        setExpanded(null);
+      } else {
+        setActiveNodeId(nodeId);
+        setExpanded({ nodeId, tier });
+      }
+    });
+  }, []);
+
+  const handleOpenWhy = useCallback((nodeId: string, citation: Citation, anchor: HTMLElement) => {
+    const r = anchor.getBoundingClientRect();
+    setActiveCitation({
+      citation,
+      nodeId,
+      anchorRect: {
+        top: r.top,
+        left: r.left,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      },
+    });
+  }, []);
+
+  const handleMeasureHeight = useCallback(
+    (nodeId: string, height: number) => {
+      const prev = measuredHeightsRef.current[nodeId];
+      measuredHeightsRef.current[nodeId] = height;
+      if (isMobile) return;
+      if (prev === undefined || Math.abs(prev - height) > 16) {
+        setNodes((cur) => {
+          if (cur.length === 1 && prev === undefined) {
+            window.requestAnimationFrame(() => fitNodes(cur));
+            return cur;
+          }
+          if (cur.length <= 1) return cur;
+          const resolved = resolveOverlaps(cur, measuredHeightsRef.current);
+          const changed = resolved.some(
+            (n, idx) => n.x !== cur[idx].x || n.y !== cur[idx].y
+          );
+          if (changed) {
+            window.requestAnimationFrame(() => fitNodes(resolved));
+            return resolved;
+          }
+          return cur;
+        });
+      }
+    },
+    [fitNodes, isMobile]
+  );
+
+  const handleTidy = useCallback(() => {
+    setNodes((prev) => {
+      const arranged = tidyLayout(prev, measuredHeightsRef.current);
+      if (!isMobile) {
+        window.requestAnimationFrame(() => fitNodes(arranged));
+      }
+      return arranged;
+    });
+  }, [fitNodes, isMobile]);
+
+  const handleResetWorkspace = useCallback(() => {
+    clearWorkspace();
+    const fresh = createDefaultWorkspace(theme);
+    measuredHeightsRef.current = {};
+    setNodes(fresh.nodes);
+    setDissolvedNodes(fresh.dissolvedNodes);
+    setActiveNodeId(null);
+    setCamera(fresh.camera);
+    setExpanded(null);
+    setActiveCitation(null);
+    showToast('Workspace reset');
+  }, [showToast, theme]);
+
+  const handleExportJson = useCallback(() => {
+    exportWorkspaceJson({
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      theme,
+      nodes,
+      dissolvedNodes,
+      activeNodeId,
+      camera,
+    });
+    showToast('Exported intentos-workspace-v1.json');
+  }, [activeNodeId, camera, dissolvedNodes, nodes, showToast, theme]);
+
+  // Global keyboard navigation: Cmd/Ctrl+K, F, Esc step-down
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        commandInputRef.current?.focus();
+        commandInputRef.current?.select();
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (apiKeyModalOpen) {
+          e.preventDefault();
+          setApiKeyModalOpen(false);
+          return;
+        }
+        if (activeCitation) {
+          e.preventDefault();
+          setActiveCitation(null);
+          return;
+        }
+        if (expanded) {
+          e.preventDefault();
+          if (expanded.tier === 'fullbleed') {
+            handleSetTier(expanded.nodeId, 'sheet');
+          } else {
+            handleSetTier(expanded.nodeId, 'canvas');
+          }
+          return;
+        }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        if (nodes.length > 0 && !isMobile) {
+          e.preventDefault();
+          fitNodes(nodes);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeCitation, apiKeyModalOpen, expanded, fitNodes, handleSetTier, isMobile, nodes]);
+
+  // Window-level file drop resilience
+  useEffect(() => {
+    const onDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault();
+        setWindowDragOver(true);
+      }
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!e.relatedTarget) setWindowDragOver(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (e.dataTransfer?.files?.length) {
+        e.preventDefault();
+        setWindowDragOver(false);
+        void handleAttachFile(e.dataTransfer.files[0]);
+      }
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [handleAttachFile]);
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isMobile || expanded || e.button !== 0) return;
+    panDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: camera.panX,
+      origPanY: camera.panY,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    setCamera((prev) => ({
+      ...prev,
+      panX: drag.origPanX + dx,
+      panY: drag.origPanY + dy,
+    }));
+  };
+
+  const handleCanvasPointerUp = () => {
+    panDragRef.current = null;
+  };
+
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (isMobile || expanded || nodes.length === 0) return;
+    // Zoom smoothly on wheel over empty background OR ctrl/meta+wheel
+    const onBackground = (e.target as HTMLElement).dataset?.canvasBg === 'true';
+    if (!onBackground && !e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.07 : 0.93;
+    setCamera((prev) => {
+      const nextZoom = Number(Math.max(0.45, Math.min(1.25, prev.zoom * factor)).toFixed(3));
+      const worldX = (e.clientX - prev.panX) / prev.zoom;
+      const worldY = (e.clientY - prev.panY) / prev.zoom;
+      return {
+        zoom: nextZoom,
+        panX: Math.round(e.clientX - worldX * nextZoom),
+        panY: Math.round(e.clientY - worldY * nextZoom),
+      };
+    });
+  };
+
+  const renderSubApp = (node: CanvasNode, tier: SurfaceTier) => {
+    const openWhy = (cit: Citation, el: HTMLElement) => handleOpenWhy(node.id, cit, el);
+    switch (node.kind) {
+      case 'gpu-compare':
+        return <GpuCompareApp node={node} tier={tier} onOpenWhy={openWhy} />;
+      case 'battery-compare':
+        return <BatteryCompareApp node={node} tier={tier} onOpenWhy={openWhy} />;
+      case 'csv-simulator':
+        return <CsvSimulatorApp node={node} tier={tier} onOpenWhy={openWhy} />;
+      case 'fog-clear-demo':
+        return <FogClearDemoApp node={node} />;
+      default:
+        return (
+          <SynthesisBranchApp
+            node={node}
+            onOpenWhy={openWhy}
+            onSubmitManualText={(id, text, lbl) => void handleManualTextSynthesis(id, text, lbl)}
+          />
+        );
+    }
+  };
+
+  return (
+    <div
+      className="relative min-h-full w-full overflow-x-hidden bg-[var(--bg-canvas)] text-[var(--text-ink)]"
+      onWheel={handleCanvasWheel}
+    >
+      {/* Whisper-Quiet Header (hidden when a card is Full-Bleed) */}
+      {expanded?.tier !== 'fullbleed' && (
+        <Header
+          theme={theme}
+          hasNodes={nodes.length > 0}
+          hasApiKey={Boolean(apiKey)}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onTidy={handleTidy}
+          onFit={() => fitNodes(nodes)}
+          onExportJson={handleExportJson}
+          onResetWorkspace={handleResetWorkspace}
+          onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
+          onGoHome={() => {
+            setExpanded(null);
+            setActiveCitation(null);
+            if (nodes.length > 0 && !isMobile) fitNodes(nodes);
+          }}
+        />
+      )}
+
+      {/* Empty Welcome State vs. Spatial Canvas / Mobile Stack */}
+      {nodes.length === 0 ? (
+        <WelcomeState onLaunchStarter={handleLaunchStarter} />
+      ) : (
+        <>
+          {/* Empty-canvas pan surface (desktop only; zero dot grid!) */}
+          {!isMobile && (
+            <div
+              data-canvas-bg="true"
+              aria-hidden="true"
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerCancel={handleCanvasPointerUp}
+              className="fixed inset-0 z-0 cursor-grab active:cursor-grabbing"
+            />
+          )}
+
+          {/* Tier 2/3 backdrop scrim (sits cleanly beneath elevated Tier 2/3 cards) */}
+          {expanded && (
+            <div
+              aria-hidden="true"
+              onClick={() => handleSetTier(expanded.nodeId, 'canvas')}
+              className="sheet-backdrop fixed inset-0 z-[40] bg-[var(--bg-scrim)] backdrop-blur-md"
+            />
+          )}
+
+          {/* Persistent Flat Keyed Node List — zero unmount across tiers or Why? popovers */}
+          <main
+            aria-label="IntentOS synthesis workspace"
+            className={
+              isMobile
+                ? 'relative z-[10] flex flex-col gap-5 px-4 pt-20 pb-44'
+                : 'contents'
+            }
+          >
+            {nodes.map((node) => {
+              const tier: SurfaceTier =
+                expanded?.nodeId === node.id ? expanded.tier : 'canvas';
+              return (
+                <CardShell
+                  key={node.id}
+                  node={node}
+                  tier={tier}
+                  isActive={activeNodeId === node.id || tier !== 'canvas'}
+                  isPulsing={pulsingNodeId === node.id}
+                  isMobile={isMobile}
+                  camera={camera}
+                  openBranchKeys={openBranchKeys}
+                  onFocus={setActiveNodeId}
+                  onTogglePin={handleTogglePin}
+                  onDissolve={handleDissolveNode}
+                  onSetTier={handleSetTier}
+                  onOpenBranch={handleOpenBranch}
+                  onMeasureHeight={handleMeasureHeight}
+                >
+                  {renderSubApp(node, tier)}
+                </CardShell>
+              );
+            })}
+          </main>
+        </>
+      )}
+
+      {/* Safe Auto-Pruning Recovery Pill */}
+      {expanded?.tier !== 'fullbleed' && (
+        <DissolvedPill
+          dissolvedNodes={dissolvedNodes}
+          onRestoreNode={handleRestoreNode}
+        />
+      )}
+
+      {/* Floating Bottom Command Pill */}
+      {expanded?.tier !== 'fullbleed' && (
+        <CommandPill
+          inputRef={commandInputRef}
+          hasActiveNode={Boolean(activeNodeId)}
+          fetchStage={fetchStage}
+          onSubmitPrompt={(text) => void handleSubmitPrompt(text)}
+          onSteer={handleSteer}
+          onAttachFile={(file) => void handleAttachFile(file)}
+        />
+      )}
+
+      {/* Inline Floating Why? Popover (desktop) / Bottom Sheet (mobile) */}
+      <WhyPopover
+        active={activeCitation}
+        isMobile={isMobile}
+        onClose={() => setActiveCitation(null)}
+      />
+
+      {/* Minimal Optional DeepSeek API Key Modal */}
+      <ApiKeyModal
+        open={apiKeyModalOpen}
+        currentKey={apiKey}
+        onSave={(key) => {
+          setApiKey(key);
+          saveApiKey(key);
+          showToast(key ? 'DeepSeek key saved locally' : 'DeepSeek key removed');
+        }}
+        onClose={() => setApiKeyModalOpen(false)}
+      />
+
+      {/* Subtle transient feedback toast */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-16 left-1/2 z-[65] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3.5 py-1.5 text-center text-[12px] font-medium text-[var(--text-ink)] shadow-[var(--shadow-card)] sm:rounded-full"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* Subtle window drop overlay */}
+      {windowDragOver && (
+        <div className="pointer-events-none fixed inset-0 z-[90] flex items-center justify-center bg-[var(--bg-scrim)] backdrop-blur-sm">
+          <div className="rounded-2xl border-2 border-dashed border-[var(--accent-teal)] bg-[var(--bg-card)] px-8 py-6 text-center shadow-[var(--shadow-sheet)]">
+            <div className="font-serif-editorial text-[22px] text-[var(--text-ink)]">
+              Drop .csv, .md, or .txt
+            </div>
+            <p className="mt-1 text-[13px] text-[var(--text-secondary)]">
+              Parsed 100% locally in your browser
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
