@@ -10,6 +10,7 @@ import {
   saveWorkspace,
 } from './core/storage';
 import {
+  buildScopedBranchKey,
   computeFitCamera,
   computeFocusCamera,
   DEFAULT_CARD_WIDTH,
@@ -195,6 +196,7 @@ export default function App() {
 
   const commandInputRef = useRef<HTMLInputElement>(null);
   const measuredHeightsRef = useRef<Record<string, number>>({});
+  const measuredWidthsRef = useRef<Record<string, number>>({});
   const panDragRef = useRef<{
     startX: number;
     startY: number;
@@ -236,19 +238,34 @@ export default function App() {
 
   const openBranchKeys = useMemo(() => new Set(nodes.map((n) => n.branchKey)), [nodes]);
 
+  const syncDomMeasurements = useCallback((targetNodes: CanvasNode[]) => {
+    if (typeof document === 'undefined') return;
+    for (const n of targetNodes) {
+      const el = document.querySelector<HTMLElement>(`[data-node-id="${n.id}"]`);
+      if (el && el.dataset.tier === 'canvas') {
+        const w = Math.ceil(el.offsetWidth);
+        const h = Math.ceil(el.offsetHeight);
+        if (w > 120) measuredWidthsRef.current[n.id] = w;
+        if (h > 120) measuredHeightsRef.current[n.id] = h;
+      }
+    }
+  }, []);
+
   const fitNodes = useCallback((targetNodes: CanvasNode[]) => {
     if (targetNodes.length === 0) {
       setCamera({ panX: 0, panY: 0, zoom: 1 });
       return;
     }
+    syncDomMeasurements(targetNodes);
     const cam = computeFitCamera(
       targetNodes,
       window.innerWidth,
       window.innerHeight,
-      measuredHeightsRef.current
+      measuredHeightsRef.current,
+      measuredWidthsRef.current
     );
     setCamera(cam);
-  }, []);
+  }, [syncDomMeasurements]);
 
   // Re-fit on initial load when restoring saved nodes
   useEffect(() => {
@@ -285,7 +302,12 @@ export default function App() {
     (node: CanvasNode, shouldFit = true, initialTier?: SurfaceTier) => {
       const combined = [...nodes, node];
       const { nodes: capped, dissolved, pruned } = enforceUnpinnedCap(combined, dissolvedNodes);
-      const resolved = isMobile ? capped : resolveOverlaps(capped, measuredHeightsRef.current);
+      // Automatically switch to clean 3-column bento grid at 5+ active nodes so none clip off-screen
+      const resolved = isMobile
+        ? capped
+        : capped.length >= 5
+        ? tidyLayout(capped, measuredHeightsRef.current)
+        : resolveOverlaps(capped, measuredHeightsRef.current);
 
       telemetryRef.current = recordLaunch(telemetryRef.current, node.subAppId);
       saveTelemetry(telemetryRef.current);
@@ -353,7 +375,10 @@ export default function App() {
   const handleLaunchSavedTool = useCallback(
     (entry: SavedToolEntry, extraRankCit?: Citation) => {
       const branchKey = `saved-${entry.manifest.id}`;
-      const existing = nodes.find((n) => n.branchKey === branchKey);
+      // Match by branchKey OR subAppId so pinned/already-open cards (even graduated in-place) focus instead of duplicating
+      const existing = nodes.find(
+        (n) => n.branchKey === branchKey || n.subAppId === entry.manifest.id
+      );
       if (existing) {
         focusAndDeduplicate(existing, `Already open — jumped to ${entry.manifest.name}`);
         return;
@@ -457,11 +482,17 @@ export default function App() {
       });
       savedToolsRef.current = nextStore;
       setSavedTools(nextStore);
+      const canonicalId =
+        (tierKind === 'sandboxed'
+          ? target.payload?.sandboxSpec?.id
+          : target.payload?.parametricSpec?.id) || target.subAppId;
       setNodes((prev) =>
         prev.map((n) =>
           n.id === nodeId
             ? {
                 ...n,
+                branchKey: `saved-${canonicalId}`,
+                subAppId: canonicalId,
                 origin: 'saved_generated',
                 eyebrow:
                   tierKind === 'sandboxed'
@@ -485,7 +516,7 @@ export default function App() {
 
   const handleOpenBranch = useCallback(
     (parent: CanvasNode, branch: EdgeBranch) => {
-      const existing = nodes.find((n) => n.branchKey === branch.branchKey);
+      const existing = nodes.find((n) => n.branchKey === branch.branchKey && n.id !== parent.id);
       if (existing) {
         focusAndDeduplicate(existing, 'Already open — jumped to card');
         return;
@@ -520,8 +551,9 @@ export default function App() {
         handleLaunchStarter('gpu-compare');
         return;
       }
-      const key = slugifyBranchKey(`${parent.branchKey}-${kind}`);
-      const existing = nodes.find((n) => n.branchKey === key);
+      // Scope deduplication strictly to (sourceNodeId, branchType) so long branchKeys never truncate & collide
+      const key = buildScopedBranchKey(parent.id, kind);
+      const existing = nodes.find((n) => n.branchKey === key && n.id !== parent.id);
       if (existing) {
         focusAndDeduplicate(existing, `Already open — jumped to ${label}`);
         return;
@@ -833,15 +865,24 @@ export default function App() {
             await waitStep(160);
             if (controller.signal.aborted) return;
 
-            const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 470, measuredHeightsRef.current, parent);
             const manifest = buildSavedToolManifest({
               tierKind: 'sandboxed',
               sandboxSpec,
               origin: 'ephemeral_generated',
             });
+            const ephKey = slugifyBranchKey(`eph-${sandboxSpec.id}`);
+            const existingSbx = nodes.find(
+              (n) => n.subAppId === manifest.id || n.branchKey === ephKey || n.branchKey === `saved-${manifest.id}`
+            );
+            if (existingSbx) {
+              setFetchStage('idle');
+              focusAndDeduplicate(existingSbx, `Already open — jumped to ${existingSbx.title}`);
+              return;
+            }
+            const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 470, measuredHeightsRef.current, parent);
             const sbxNode: CanvasNode = {
               id: nextNodeId('sbx'),
-              branchKey: slugifyBranchKey(`eph-${sandboxSpec.id}`),
+              branchKey: ephKey,
               kind: 'sandboxed-tool',
               subAppId: manifest.id,
               origin: 'ephemeral_generated',
@@ -891,15 +932,24 @@ export default function App() {
             await waitStep(150);
             if (controller.signal.aborted) return;
 
-            const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 580, measuredHeightsRef.current, parent);
             const manifest = buildSavedToolManifest({
               tierKind: 'parametric',
               parametricSpec,
               origin: 'ephemeral_generated',
             });
+            const ephKey = slugifyBranchKey(`eph-${parametricSpec.id}`);
+            const existingPrm = nodes.find(
+              (n) => n.subAppId === manifest.id || n.branchKey === ephKey || n.branchKey === `saved-${manifest.id}`
+            );
+            if (existingPrm) {
+              setFetchStage('idle');
+              focusAndDeduplicate(existingPrm, `Already open — jumped to ${existingPrm.title}`);
+              return;
+            }
+            const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 580, measuredHeightsRef.current, parent);
             const paramNode: CanvasNode = {
               id: nextNodeId('prm'),
-              branchKey: slugifyBranchKey(`eph-${parametricSpec.id}`),
+              branchKey: ephKey,
               kind: 'parametric-tool',
               subAppId: manifest.id,
               origin: 'ephemeral_generated',
@@ -1159,7 +1209,11 @@ export default function App() {
         [...nodes, restored],
         remainingDissolved
       );
-      const resolved = isMobile ? capped : resolveOverlaps(capped, measuredHeightsRef.current);
+      const resolved = isMobile
+        ? capped
+        : capped.length >= 5
+        ? tidyLayout(capped, measuredHeightsRef.current)
+        : resolveOverlaps(capped, measuredHeightsRef.current);
 
       setNodes(resolved);
       setDissolvedNodes(updatedDissolved);
@@ -1222,9 +1276,9 @@ export default function App() {
           const changed = resolved.some(
             (n, idx) => n.x !== cur[idx].x || n.y !== cur[idx].y
           );
-          if (changed) {
-            window.requestAnimationFrame(() => fitNodes(resolved));
-            return resolved;
+          if (changed || prev === undefined) {
+            window.requestAnimationFrame(() => fitNodes(changed ? resolved : cur));
+            return changed ? resolved : cur;
           }
           return cur;
         });
@@ -1248,6 +1302,7 @@ export default function App() {
     stateBus.reset();
     const fresh = createDefaultWorkspace(theme);
     measuredHeightsRef.current = {};
+    measuredWidthsRef.current = {};
     tierRef.current = null;
     activeCitationRef.current = null;
     setNodes(fresh.nodes);
@@ -1416,7 +1471,7 @@ export default function App() {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.07 : 0.93;
     setCamera((prev) => {
-      const nextZoom = Number(Math.max(0.45, Math.min(1.25, prev.zoom * factor)).toFixed(3));
+      const nextZoom = Number(Math.max(0.15, Math.min(1.25, prev.zoom * factor)).toFixed(3));
       const worldX = (e.clientX - prev.panX) / prev.zoom;
       const worldY = (e.clientY - prev.panY) / prev.zoom;
       return {
@@ -1470,7 +1525,7 @@ export default function App() {
           />
         ) : null;
       case 'fog-clear-demo':
-        return <FogClearDemoApp node={node} />;
+        return <FogClearDemoApp node={node} tier={tier} />;
       default:
         return (
           <SynthesisBranchApp
@@ -1542,7 +1597,7 @@ export default function App() {
             aria-label="IntentOS synthesis workspace"
             className={
               isMobile
-                ? 'relative z-[10] flex flex-col gap-5 px-4 pt-20 pb-44'
+                ? 'relative flex flex-col gap-5 px-4 pt-20 pb-44'
                 : 'contents'
             }
           >

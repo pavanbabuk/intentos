@@ -163,10 +163,17 @@ export function composeLocalParametricSpec(query: string): ParametricToolSpec {
   if (/\b(mortgage|loan|refinance|interest|apr|amortiz|house|home)\b/.test(q)) {
     const rateMatch = q.match(/(\d+(?:\.\d+)?)\s*%/);
     const defaultRate = rateMatch ? Math.min(12, Math.max(2, Number(rateMatch[1]))) : 6.5;
+    const mortgageTitle = /\bamortiz/.test(q)
+      ? 'Mortgage Amortization & Payoff'
+      : /\brefinanc/.test(q)
+      ? 'Mortgage Refinance Break-Even'
+      : /\b(loan|apr)\b/.test(q) && !/\bmortgage\b/.test(q)
+      ? 'Loan Amortization & Break-Even'
+      : 'Mortgage & Loan Break-Even';
     return {
       schemaVersion: 1,
       id: `gen.mortgage-${slug.slice(0, 24)}`,
-      name: 'Mortgage & Loan Break-Even',
+      name: mortgageTitle,
       subtitle: 'Compare monthly payment, extra-principal payoff acceleration, and lifetime interest.',
       formulaKind: 'amortization',
       triggers: Array.from(new Set([...triggers, 'mortgage', 'loan', 'break-even', 'interest'])),
