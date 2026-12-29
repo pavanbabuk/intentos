@@ -22,7 +22,16 @@ import {
 } from './core/layout';
 import { createBranchNode, createStarterNode, nextNodeId } from './core/starterData';
 import { isLikelyUrl, synthesizeWithDeepSeek, tryFetchReadableUrl } from './core/deepseek';
-import { matchSubAppByPrompt } from './core/subapp';
+import { rankSubApps } from './core/ranker';
+import {
+  loadTelemetry,
+  recordDissolve,
+  recordLaunch,
+  recordPin,
+  saveTelemetry,
+  type TelemetryStore,
+} from './core/telemetry';
+import { stateBus } from './core/stateBus';
 import type {
   ActiveCitationState,
   CameraState,
@@ -31,6 +40,7 @@ import type {
   EdgeBranch,
   FetchStage,
   NodeKind,
+  RankScoreCitation,
   SurfaceTier,
   ThemeMode,
   WorkspaceState,
@@ -46,6 +56,8 @@ import { GpuCompareApp } from './components/subapps/GpuCompareApp';
 import { BatteryCompareApp } from './components/subapps/BatteryCompareApp';
 import { CsvSimulatorApp } from './components/subapps/CsvSimulatorApp';
 import { FogClearDemoApp } from './components/subapps/FogClearDemoApp';
+import { ComparatorMatrixApp } from './components/subapps/ComparatorMatrixApp';
+import { SensitivitySimulatorApp } from './components/subapps/SensitivitySimulatorApp';
 import { SynthesisBranchApp } from './components/subapps/SynthesisBranchApp';
 
 interface ExpandedState {
@@ -76,7 +88,14 @@ interface ActiveViewTransition {
 
 let activeViewTransition: ActiveViewTransition | null = null;
 
-function runWithViewTransition(update: () => void): void {
+function runWithViewTransition(update: () => void, forceSync = false): void {
+  if (forceSync) {
+    activeViewTransition?.skipTransition?.();
+    activeViewTransition = null;
+    flushSync(update);
+    return;
+  }
+
   const doc = document as Document & {
     startViewTransition?: (cb: () => void) => ActiveViewTransition;
   };
@@ -102,7 +121,7 @@ function runWithViewTransition(update: () => void): void {
       // Fallback cleanly
     }
   }
-  update();
+  flushSync(update);
 }
 
 export default function App() {
@@ -128,6 +147,14 @@ export default function App() {
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [fetchStage, setFetchStage] = useState<FetchStage>('idle');
   const [toast, setToast] = useState<string | null>(null);
+
+  const tierRef = useRef<ExpandedState | null>(null);
+  const activeCitationRef = useRef<ActiveCitationState | null>(null);
+  const apiKeyModalOpenRef = useRef<boolean>(false);
+  const telemetryRef = useRef<TelemetryStore>(loadTelemetry());
+  tierRef.current = expanded;
+  activeCitationRef.current = activeCitation;
+  apiKeyModalOpenRef.current = apiKeyModalOpen;
   const [windowDragOver, setWindowDragOver] = useState(false);
 
   const commandInputRef = useRef<HTMLInputElement>(null);
@@ -219,14 +246,22 @@ export default function App() {
   );
 
   const commitNewNode = useCallback(
-    (node: CanvasNode, shouldFit = true) => {
+    (node: CanvasNode, shouldFit = true, initialTier?: SurfaceTier) => {
       const combined = [...nodes, node];
       const { nodes: capped, dissolved, pruned } = enforceUnpinnedCap(combined, dissolvedNodes);
       const resolved = isMobile ? capped : resolveOverlaps(capped, measuredHeightsRef.current);
 
+      telemetryRef.current = recordLaunch(telemetryRef.current, node.subAppId);
+      saveTelemetry(telemetryRef.current);
+
       setNodes(resolved);
       setDissolvedNodes(dissolved);
       setActiveNodeId(node.id);
+      if (initialTier && initialTier !== 'canvas') {
+        const nextExp: ExpandedState = { nodeId: node.id, tier: initialTier };
+        tierRef.current = nextExp;
+        setExpanded(nextExp);
+      }
       if (pruned.length > 0) {
         showToast(`Moved "${pruned[0].title.slice(0, 34)}…" to Recent / Dissolved`);
       }
@@ -240,11 +275,21 @@ export default function App() {
   );
 
   const handleLaunchStarter = useCallback(
-    (kind: NodeKind) => {
-      const branchKey = `starter-${kind}`;
+    (kind: NodeKind, opts?: { initialTier?: SurfaceTier; csvText?: string; csvName?: string }) => {
+      const branchKey =
+        kind === 'comparator-matrix'
+          ? 'core-comparator-matrix'
+          : kind === 'sensitivity-sim'
+          ? 'core-sensitivity-sim'
+          : `starter-${kind}`;
       const existing = nodes.find((n) => n.branchKey === branchKey);
-      if (existing) {
+      if (existing && !opts?.csvText) {
         focusAndDeduplicate(existing, 'Already open — focused existing card');
+        if (opts?.initialTier && opts.initialTier !== 'canvas') {
+          const nextExp: ExpandedState = { nodeId: existing.id, tier: opts.initialTier };
+          tierRef.current = nextExp;
+          setExpanded(nextExp);
+        }
         return;
       }
       const parent = nodes.find((n) => n.id === activeNodeId);
@@ -256,9 +301,40 @@ export default function App() {
         parent
       );
       const newNode = createStarterNode(kind, slot.x, slot.y);
-      commitNewNode(newNode, true);
+      if (opts?.csvText) {
+        newNode.branchKey = slugifyBranchKey(`csv-${opts.csvName || Date.now()}`);
+        newNode.payload = {
+          ...(newNode.payload || { subtitle: '', summaryBullets: [] }),
+          initialCsvText: opts.csvText,
+          initialCsvName: opts.csvName,
+        };
+      }
+      commitNewNode(newNode, true, opts?.initialTier);
     },
     [activeNodeId, commitNewNode, focusAndDeduplicate, nodes]
+  );
+
+  const handleLaunchSubAppById = useCallback(
+    (subAppId: string, opts?: { initialTier?: SurfaceTier }) => {
+      switch (subAppId) {
+        case 'core.comparator':
+          handleLaunchStarter('comparator-matrix', opts);
+          break;
+        case 'core.sensitivity':
+          handleLaunchStarter('sensitivity-sim', opts);
+          break;
+        case 'core.csv_grid':
+          handleLaunchStarter('csv-simulator', opts);
+          break;
+        case 'core.fog_clear':
+          handleLaunchStarter('fog-clear-demo', { initialTier: opts?.initialTier ?? 'fullbleed' });
+          break;
+        default:
+          handleLaunchStarter('gpu-compare', opts);
+          break;
+      }
+    },
+    [handleLaunchStarter]
   );
 
   const handleOpenBranch = useCallback(
@@ -513,18 +589,52 @@ export default function App() {
         return;
       }
 
-      // Check native sub-app trigger match first (works 100% locally!)
-      const matched = matchSubAppByPrompt(trimmed);
-      if (
-        matched &&
-        (matched.id === 'gpu-compare' ||
-          matched.id === 'battery-compare' ||
-          matched.id === 'csv-simulator' ||
-          matched.id === 'fog-clear-demo')
-      ) {
-        handleLaunchStarter(matched.id);
+      // Run deterministic 2-stage local Sub-App Ranker (<15ms, zero LLM calls)
+      const rankResult = rankSubApps(trimmed, {
+        telemetry: telemetryRef.current,
+      });
+
+      // Stage C Direct Launch for high-confidence utility intents (e.g. "clear fog" -> Full-Bleed, "open csv")
+      if (rankResult.route === 'direct_launch' && rankResult.top) {
+        const topId = rankResult.top.manifest.id;
+        showToast(
+          `Launched ${rankResult.top.manifest.name} (score ${rankResult.top.score.toFixed(0)} · ${rankResult.durationMs.toFixed(2)}ms)`
+        );
+        handleLaunchSubAppById(topId, {
+          initialTier: rankResult.top.manifest.defaultTier,
+        });
         return;
       }
+
+      // Build Glass-Box ranking breakdown citation for inline Why? popover
+      const rankCitations: RankScoreCitation[] = rankResult.ranked.map((r) => ({
+        subAppId: r.manifest.id,
+        subAppName: r.manifest.name,
+        score: r.score,
+        route: r.route,
+        semanticIntent: r.breakdown.semanticIntent,
+        inputDataFit: r.breakdown.inputDataFit,
+        personalUsage: r.breakdown.personalUsage,
+        localSpeedBonus: r.breakdown.localSpeedBonus,
+        trustProvenance: r.breakdown.trustProvenance,
+        matchedTriggers: r.breakdown.matchedTriggers,
+        disqualified: rankResult.disqualified.map((d) => ({
+          id: d.manifest.id,
+          reason: d.disqualifiedReason || 'Disqualified',
+        })),
+      }));
+
+      const rankCitation: Citation = {
+        id: `rank-${Date.now()}`,
+        label: 'Local Ranker',
+        sourceTitle: `Deterministic 2-Stage Ranker (${rankResult.durationMs.toFixed(2)}ms)`,
+        url: 'local://core/ranker',
+        quote: rankResult.noMatch
+          ? `Top score ${rankResult.top?.score.toFixed(1) ?? '0'} fell below threshold 50. Returning safe fallback.`
+          : `Top match "${rankResult.top?.manifest.name}" scored ${rankResult.top?.score.toFixed(1)}/100 → ${rankResult.route}.`,
+        isLocalReference: true,
+        rankBreakdown: rankCitations,
+      };
 
       // Open-ended query with DeepSeek if key present, else local contextual branch
       const key = slugifyBranchKey(trimmed);
@@ -536,6 +646,24 @@ export default function App() {
 
       const parent = nodes.find((n) => n.id === activeNodeId);
       const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 480, measuredHeightsRef.current, parent);
+
+      const primaryLauncher =
+        rankResult.route === 'primary_cta' && rankResult.top
+          ? {
+              subAppId: rankResult.top.manifest.id,
+              label: rankResult.top.manifest.name,
+              score: rankResult.top.score,
+            }
+          : undefined;
+
+      const secondaryLauncher =
+        rankResult.route === 'secondary_pill' && rankResult.top
+          ? {
+              subAppId: rankResult.top.manifest.id,
+              label: rankResult.top.manifest.name,
+              score: rankResult.top.score,
+            }
+          : undefined;
 
       if (apiKey) {
         try {
@@ -549,7 +677,7 @@ export default function App() {
             id: nextNodeId('ds'),
             branchKey: key,
             kind: 'synthesis-branch',
-            subAppId: 'branch-synthesis',
+            subAppId: rankResult.top?.manifest.id || 'branch-synthesis',
             title: result.title,
             eyebrow: result.eyebrow,
             x: slot.x,
@@ -557,11 +685,18 @@ export default function App() {
             width: DEFAULT_CARD_WIDTH,
             pinned: false,
             createdAt: Date.now(),
+            openedAt: Date.now(),
             parentId: parent?.id,
-            citations: result.citations,
+            citations: [...result.citations, rankCitation],
             contradiction: result.payload.contradiction,
             branches: result.branches,
-            payload: result.payload,
+            payload: {
+              ...result.payload,
+              primaryLauncher,
+              secondaryLauncher,
+              noMatchMessage: rankResult.noMatchMessage,
+              rankDurationMs: rankResult.durationMs,
+            },
           };
           commitNewNode(node, true);
           window.setTimeout(() => setFetchStage('idle'), 900);
@@ -581,20 +716,40 @@ export default function App() {
         x: slot.x,
         y: slot.y,
       });
+      localNode.openedAt = Date.now();
+      localNode.citations = [...localNode.citations, rankCitation];
+      localNode.payload = {
+        ...(localNode.payload || { subtitle: '', summaryBullets: [] }),
+        primaryLauncher,
+        secondaryLauncher,
+        noMatchMessage: rankResult.noMatchMessage,
+        rankDurationMs: rankResult.durationMs,
+      };
       commitNewNode(localNode, true);
     },
-    [activeNodeId, apiKey, commitNewNode, focusAndDeduplicate, handleLaunchStarter, nodes, showToast]
+    [
+      activeNodeId,
+      apiKey,
+      commitNewNode,
+      focusAndDeduplicate,
+      handleLaunchSubAppById,
+      nodes,
+      showToast,
+    ]
   );
 
   const handleAttachFile = useCallback(
     async (file: File) => {
       const ext = file.name.split('.').pop()?.toLowerCase();
+      const text = await file.text().catch(() => '');
       if (ext === 'csv') {
-        handleLaunchStarter('csv-simulator');
-        showToast(`Loaded CSV workbench — drop "${file.name}" inside or click Load CSV`);
+        handleLaunchStarter('csv-simulator', {
+          csvText: text,
+          csvName: file.name,
+        });
+        showToast(`Parsed "${file.name}" client-side in Local CSV Grid`);
         return;
       }
-      const text = await file.text().catch(() => '');
       if (!text.trim()) {
         showToast('Could not read file text');
         return;
@@ -613,6 +768,7 @@ export default function App() {
         width: DEFAULT_CARD_WIDTH,
         pinned: false,
         createdAt: Date.now(),
+        openedAt: Date.now(),
         citations: [
           {
             id: citId,
@@ -642,24 +798,45 @@ export default function App() {
   );
 
   const handleTogglePin = useCallback((nodeId: string) => {
+    const target = nodes.find((n) => n.id === nodeId);
+    if (target) {
+      const nextPinned = !target.pinned;
+      telemetryRef.current = recordPin(telemetryRef.current, target.subAppId, nextPinned);
+      saveTelemetry(telemetryRef.current);
+    }
     setNodes((prev) =>
       prev.map((n) => (n.id === nodeId ? { ...n, pinned: !n.pinned } : n))
     );
-  }, []);
+  }, [nodes]);
 
   const handleDissolveNode = useCallback(
     (nodeId: string) => {
       const target = nodes.find((n) => n.id === nodeId);
       if (!target) return;
+
+      const { store: nextTel, wasQuickDissolve } = recordDissolve(
+        telemetryRef.current,
+        target.subAppId,
+        target.openedAt ?? target.createdAt
+      );
+      telemetryRef.current = nextTel;
+      saveTelemetry(nextTel);
+      if (wasQuickDissolve) {
+        showToast('Noted quick close — rank weight lowered locally');
+      }
+
       const remaining = nodes.filter((n) => n.id !== nodeId);
       setNodes(remaining);
       setDissolvedNodes((d) => [target, ...d.filter((x) => x.id !== nodeId)].slice(0, 12));
       if (activeNodeId === nodeId) {
         setActiveNodeId(remaining[remaining.length - 1]?.id ?? null);
       }
-      if (expanded?.nodeId === nodeId) setExpanded(null);
+      if (tierRef.current?.nodeId === nodeId) {
+        tierRef.current = null;
+        setExpanded(null);
+      }
     },
-    [activeNodeId, expanded, nodes]
+    [activeNodeId, nodes, showToast]
   );
 
   const handleRestoreNode = useCallback(
@@ -693,16 +870,21 @@ export default function App() {
     [dissolvedNodes, fitNodes, isMobile, nodes, showToast, triggerPulse]
   );
 
-  const handleSetTier = useCallback((nodeId: string, tier: SurfaceTier) => {
+  const handleSetTier = useCallback((nodeId: string, tier: SurfaceTier, forceSync = false) => {
+    const nextExpanded: ExpandedState | null = tier === 'canvas' ? null : { nodeId, tier };
+    // Update ref synchronously BEFORE ViewTransition so rapid double-Esc always steps down cleanly
+    tierRef.current = nextExpanded;
+    activeCitationRef.current = null;
+
     runWithViewTransition(() => {
       setActiveCitation(null);
-      if (tier === 'canvas') {
+      if (!nextExpanded) {
         setExpanded(null);
       } else {
         setActiveNodeId(nodeId);
-        setExpanded({ nodeId, tier });
+        setExpanded(nextExpanded);
       }
-    });
+    }, forceSync);
   }, []);
 
   const handleOpenWhy = useCallback((nodeId: string, citation: Citation, anchor: HTMLElement) => {
@@ -760,8 +942,11 @@ export default function App() {
 
   const handleResetWorkspace = useCallback(() => {
     clearWorkspace();
+    stateBus.reset();
     const fresh = createDefaultWorkspace(theme);
     measuredHeightsRef.current = {};
+    tierRef.current = null;
+    activeCitationRef.current = null;
     setNodes(fresh.nodes);
     setDissolvedNodes(fresh.dissolvedNodes);
     setActiveNodeId(null);
@@ -784,7 +969,7 @@ export default function App() {
     showToast('Exported intentos-workspace-v1.json');
   }, [activeNodeId, camera, dissolvedNodes, nodes, showToast, theme]);
 
-  // Global keyboard navigation: Cmd/Ctrl+K, F, Esc step-down
+  // Global keyboard navigation: Cmd/Ctrl+K, F, Esc step-down (sync tierRef eliminates rapid double-Esc race)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -795,22 +980,26 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
-        if (apiKeyModalOpen) {
+        if (apiKeyModalOpenRef.current) {
           e.preventDefault();
+          apiKeyModalOpenRef.current = false;
           setApiKeyModalOpen(false);
           return;
         }
-        if (activeCitation) {
+        if (activeCitationRef.current) {
           e.preventDefault();
+          activeCitationRef.current = null;
           setActiveCitation(null);
           return;
         }
-        if (expanded) {
+        const currentExpanded = tierRef.current;
+        if (currentExpanded) {
           e.preventDefault();
-          if (expanded.tier === 'fullbleed') {
-            handleSetTier(expanded.nodeId, 'sheet');
+          activeViewTransition?.skipTransition?.();
+          if (currentExpanded.tier === 'fullbleed') {
+            handleSetTier(currentExpanded.nodeId, 'sheet', true);
           } else {
-            handleSetTier(expanded.nodeId, 'canvas');
+            handleSetTier(currentExpanded.nodeId, 'canvas', true);
           }
           return;
         }
@@ -835,7 +1024,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeCitation, apiKeyModalOpen, expanded, fitNodes, handleSetTier, isMobile, nodes]);
+  }, [fitNodes, handleSetTier, isMobile, nodes]);
 
   // Window-level file drop resilience
   useEffect(() => {
@@ -920,6 +1109,17 @@ export default function App() {
         return <BatteryCompareApp node={node} tier={tier} onOpenWhy={openWhy} />;
       case 'csv-simulator':
         return <CsvSimulatorApp node={node} tier={tier} onOpenWhy={openWhy} />;
+      case 'comparator-matrix':
+        return (
+          <ComparatorMatrixApp
+            node={node}
+            tier={tier}
+            apiKey={apiKey}
+            onOpenWhy={openWhy}
+          />
+        );
+      case 'sensitivity-sim':
+        return <SensitivitySimulatorApp node={node} tier={tier} onOpenWhy={openWhy} />;
       case 'fog-clear-demo':
         return <FogClearDemoApp node={node} />;
       default:
@@ -928,6 +1128,7 @@ export default function App() {
             node={node}
             onOpenWhy={openWhy}
             onSubmitManualText={(id, text, lbl) => void handleManualTextSynthesis(id, text, lbl)}
+            onLaunchSubApp={(subAppId) => handleLaunchSubAppById(subAppId)}
           />
         );
     }
@@ -1066,7 +1267,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed top-16 left-1/2 z-[65] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3.5 py-1.5 text-center text-[12px] font-medium text-[var(--text-ink)] shadow-[var(--shadow-card)] sm:rounded-full"
+          className={`pointer-events-none fixed left-1/2 z-[65] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] px-3.5 py-1.5 text-center text-[12px] font-medium text-[var(--text-ink)] shadow-[var(--shadow-card)] sm:rounded-full ${
+            expanded?.tier === 'fullbleed' ? 'top-3' : 'top-16'
+          }`}
         >
           {toast}
         </div>

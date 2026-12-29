@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, RotateCcw } from 'lucide-react';
+import { Camera, CameraOff, Radio, RotateCcw } from 'lucide-react';
 import type { CanvasNode } from '../../core/types';
+import { useStateBusChannel } from '../../core/stateBus';
 
 interface FogClearDemoAppProps {
   node: CanvasNode;
@@ -26,6 +27,13 @@ export function FogClearDemoApp({ node }: FogClearDemoAppProps) {
   const [revealedPct, setRevealedPct] = useState(0);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraNote, setCameraNote] = useState<string | null>(null);
+  const busVisibility = useStateBusChannel('sensitivity.visibilityLevel');
+
+  useEffect(() => {
+    if (busVisibility) {
+      setFogDensity(busVisibility.fogDensityPct);
+    }
+  }, [busVisibility]);
 
   const drawProceduralScene = useCallback((ctx: CanvasRenderingContext2D) => {
     const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
@@ -315,7 +323,18 @@ export function FogClearDemoApp({ node }: FogClearDemoAppProps) {
             {cameraActive ? 'Stop Camera' : 'Try Live Camera'}
           </button>
         </div>
-        <span className="text-[11px] text-[var(--text-muted)]">100% local canvas processing</span>
+        <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+          {busVisibility && (
+            <span
+              data-testid="fog-dehaze-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-teal-border)] bg-[var(--accent-teal-soft)] px-2 py-0.5 font-mono-tabular text-[10px] font-medium text-[var(--accent-teal-ink)]"
+            >
+              <Radio className="h-2.5 w-2.5" />
+              Dehaze: {busVisibility.dehazePreset} ({busVisibility.fogDensityPct}%)
+            </span>
+          )}
+          <span>100% local canvas processing</span>
+        </div>
       </div>
 
       {cameraNote && (

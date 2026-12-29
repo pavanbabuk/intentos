@@ -181,31 +181,92 @@ export function isLikelyUrl(input: string): boolean {
 }
 
 /**
- * Attempts to fetch readable text from a URL in the browser.
- * Most cross-origin or paywalled sites block browser fetch via CORS; callers
- * handle failure by presenting an inline paste/file-drop fallback.
+ * Attempts to fetch readable markdown/text from a URL in the browser.
+ * Tries `https://r.jina.ai/<url>` first (CORS-friendly markdown extraction),
+ * then falls back to direct fetch; callers show an inline paste/drop prompt if blocked.
  */
 export async function tryFetchReadableUrl(url: string): Promise<string> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 7000);
+  const tryEndpoint = async (target: string, timeoutMs: number): Promise<string> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(target, { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const cleaned = text
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length < 100) {
+        throw new Error('Insufficient readable text');
+      }
+      return cleaned.slice(0, 14000);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
   try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const text = await res.text();
-    const cleaned = text
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (cleaned.length < 120) {
-      throw new Error('Insufficient readable text (possibly client-rendered or paywalled)');
-    }
-    return cleaned.slice(0, 12000);
-  } finally {
-    window.clearTimeout(timer);
+    return await tryEndpoint(`https://r.jina.ai/${url}`, 8000);
+  } catch {
+    return await tryEndpoint(url, 6000);
+  }
+}
+
+export async function extractComparatorMatrixWithDeepSeek(params: {
+  apiKey: string;
+  sourceText: string;
+  sourceUrl?: string;
+  onStage: (stage: FetchStage) => void;
+}): Promise<{
+  rows: Array<{ option: string; priceMonthly: number; capabilityScore: number; latencyMs: number; notes: string; sourceUrl?: string }>;
+  usedRepairRetry: boolean;
+}> {
+  const { apiKey, sourceText, sourceUrl, onStage } = params;
+  onStage('extracting');
+  const systemPrompt = `Extract options being compared into strict JSON:
+{
+  "rows": [
+    {"option": string, "priceMonthly": number, "capabilityScore": number (0-100), "latencyMs": number, "notes": string}
+  ]
+}
+Return 2 to 6 rows. Use reasonable estimates if a field is unspecified.`;
+  const userPrompt = `Source (${sourceUrl || 'pasted text'}):\n${sourceText.slice(0, 10000)}`;
+  const raw = await callDeepSeekRaw(apiKey, systemPrompt, userPrompt);
+
+  const normalizeRows = (obj: unknown) => {
+    const rec = (obj && typeof obj === 'object' ? obj : {}) as Record<string, unknown>;
+    const arr = Array.isArray(rec.rows) ? rec.rows : [];
+    return arr
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+      .slice(0, 6)
+      .map((r) => ({
+        option: typeof r.option === 'string' ? r.option : 'Option',
+        priceMonthly: typeof r.priceMonthly === 'number' && Number.isFinite(r.priceMonthly) ? r.priceMonthly : 0,
+        capabilityScore: typeof r.capabilityScore === 'number' && Number.isFinite(r.capabilityScore) ? Math.min(100, Math.max(0, r.capabilityScore)) : 70,
+        latencyMs: typeof r.latencyMs === 'number' && Number.isFinite(r.latencyMs) ? r.latencyMs : 250,
+        notes: typeof r.notes === 'string' ? r.notes : '',
+        sourceUrl,
+      }));
+  };
+
+  onStage('checking');
+  try {
+    const rows = normalizeRows(extractJsonObject(raw));
+    onStage('done');
+    return { rows, usedRepairRetry: false };
+  } catch {
+    onStage('repairing');
+    const repaired = await callDeepSeekRaw(
+      apiKey,
+      'Repair malformed JSON into valid JSON object only.',
+      raw.slice(0, 8000)
+    );
+    const rows = normalizeRows(extractJsonObject(repaired));
+    onStage('done');
+    return { rows, usedRepairRetry: true };
   }
 }
 

@@ -6,13 +6,18 @@ IntentOS v2 is a standalone, local-first editorial synthesis canvas built with *
 ```
 src/
 ├── core/
-│   ├── types.ts         # Workspace state, nodes, branches, citations, contradictions (schemaVersion: 1)
-│   ├── subapp.ts        # SubAppManifest contract, starter manifest registry, prompt matcher
+│   ├── types.ts         # Workspace state, nodes, citations, ranking breakdowns, contradictions (schemaVersion: 1)
+│   ├── subapp.ts        # SubAppManifest contract & canonical Phase 1 native manifests (core.*)
+│   ├── ranker.ts        # Deterministic 2-stage local ranker (<15ms, Stage A/B/C)
+│   ├── telemetry.ts     # Versioned local usage store (launches, pins, <5s quick-dissolve penalty)
+│   ├── stateBus.ts      # Typed Pub/Sub State Bus for live cross-card pipelines
 │   ├── layout.ts        # Deterministic non-overlapping placement, Tidy grid, Fit camera math
 │   ├── storage.ts       # Versioned localStorage persistence, Export JSON, Reset Workspace
 │   ├── csv.ts           # Zero-dependency CSV parser and serializer
-│   ├── deepseek.ts      # Opt-in DeepSeek API client, progress stages, 1 silent JSON repair retry
-│   └── starterData.ts   # Local starter datasets, metrics, contradictions, and branch synthesis templates
+│   ├── deepseek.ts      # Opt-in r.jina.ai + DeepSeek strict JSON extractor with 1 silent repair retry
+│   ├── starterData.ts   # Local starter datasets, metrics, contradictions, and branch synthesis templates
+│   └── __tests__/
+│       └── ranker.test.ts # 20-query golden ranking suite + capability gate + telemetry + State Bus tests
 ├── components/
 │   ├── Header.tsx       # Whisper-quiet top bar (wordmark, privacy pill, theme/tidy/fit/export/api key)
 │   ├── WelcomeState.tsx # First-run empty state with 3 instant starters + Fog Clear demo launcher
@@ -27,10 +32,12 @@ src/
 │   │   ├── AreaCurveChart.tsx
 │   │   └── FlowDiagramSvg.tsx
 │   └── subapps/         # Mounted interactive workflow views
+│       ├── ComparatorMatrixApp.tsx     # core.comparator
+│       ├── SensitivitySimulatorApp.tsx # core.sensitivity
 │       ├── GpuCompareApp.tsx
 │       ├── BatteryCompareApp.tsx
-│       ├── CsvSimulatorApp.tsx
-│       ├── FogClearDemoApp.tsx
+│       ├── CsvSimulatorApp.tsx         # core.csv_grid
+│       ├── FogClearDemoApp.tsx         # core.fog_clear
 │       └── SynthesisBranchApp.tsx
 ├── App.tsx              # Orchestration, keyboard navigation, canvas pan/zoom, persistence
 └── index.css            # Dual-theme tokens, typography, View Transitions, responsive rules
@@ -47,10 +54,13 @@ All open canvas nodes render inside a single flat keyed React list (`nodes.map(n
 - Pinned nodes (`pinned: true`) are excluded from the unpinned cap and never auto-pruned.
 - Every anticipated branch carries a normalized `branchKey`. Clicking an already-open branch pans to, activates, and pulses the existing card rather than duplicating it.
 
-### 3. `SubAppManifest` Foundation
-`src/core/subapp.ts` defines the contract for native, generated, and user-file sub-apps (`id`, `name`, `origin`, `defaultTier`, `triggers`, `inputSchema`, `capabilitiesRequired`, `outputsStateKeys`, `supportsProvenance`), enabling Phase 1's local ranking engine and dynamic URL-to-Canvas sub-app generation.
+### 3. `SubAppManifest`, Local Ranker & Live State Bus
+- `src/core/subapp.ts` defines the contract for native, saved-generated, and ephemeral-generated sub-apps (`core.comparator`, `core.sensitivity`, `core.csv_grid`, `core.fog_clear`).
+- `src/core/ranker.ts` runs a deterministic 2-stage local ranker (`< 15ms`, zero LLM calls): Stage A hard capability/payload filter, Stage B `0–100` weighted scoring (Intent `35%`, Input Fit `25%`, Telemetry Usage `20%`, Local Speed `10%`, Trust/Provenance `10%`), and Stage C threshold routing (`>= 75`, `50–74`, `< 50`).
+- `src/core/telemetry.ts` stores `launches`, `pins`, and `< 5s` `quickDissolves` locally (`intentos:telemetry:v1`, `schemaVersion: 1`).
+- `src/core/stateBus.ts` provides a typed Pub/Sub State Bus wiring live updates from `SensitivitySimulatorApp` into `CsvSimulatorApp` and `FogClearDemoApp`.
 
 ### 4. Versioned Persistence & Resilient Fetch
 - Workspace state is stamped with `schemaVersion: 1` under `intentos:workspace:v1`.
 - Export JSON omits API keys (`intentos:deepseek_key`).
-- Live URL queries report staged progress (`Reading sources → Extracting metrics → Checking contradictions...`), execute **1 silent JSON repair retry** on malformed model output, and fall back inline to paste-text / `.csv`/`.md`/`.txt` drop when blocked or paywalled.
+- Live URL queries try `r.jina.ai` markdown extraction first (falling back to direct fetch), report staged progress (`Reading sources → Extracting metrics → Checking contradictions...`), execute **1 silent JSON repair retry** on malformed model output, and fall back inline to paste-text / `.csv`/`.md`/`.txt` drop when blocked or paywalled.
