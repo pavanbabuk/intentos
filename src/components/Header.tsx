@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  ClipboardList,
   Download,
   KeyRound,
   LayoutGrid,
@@ -19,6 +20,7 @@ interface HeaderProps {
   onTidy: () => void;
   onFit: () => void;
   onExportJson: () => void;
+  onExportAlphaSummary: () => void;
   onResetWorkspace: () => void;
   onOpenApiKeyModal: () => void;
   onGoHome: () => void;
@@ -32,6 +34,7 @@ export function Header({
   onTidy,
   onFit,
   onExportJson,
+  onExportAlphaSummary,
   onResetWorkspace,
   onOpenApiKeyModal,
   onGoHome,
@@ -140,7 +143,7 @@ export function Header({
           {menuOpen && (
             <div
               role="menu"
-              className="popover-in absolute top-10 right-0 z-50 w-48 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] p-1.5 shadow-[var(--shadow-sheet)]"
+              className="popover-in absolute top-10 right-0 z-50 w-56 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] p-1.5 shadow-[var(--shadow-sheet)]"
             >
               <button
                 type="button"
@@ -151,9 +154,30 @@ export function Header({
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]"
               >
-                <Download className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                Export JSON
+                <Download className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span>Export JSON</span>
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="export-alpha-summary-btn"
+                onClick={() => {
+                  onExportAlphaSummary();
+                  setMenuOpen(false);
+                }}
+                className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-[var(--bg-subtle)]"
+              >
+                <ClipboardList className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-teal)]" />
+                <span className="min-w-0">
+                  <span className="block text-[12.5px] font-medium text-[var(--text-ink)]">
+                    Alpha Session Summary
+                  </span>
+                  <span className="block text-[10.5px] text-[var(--text-muted)]">
+                    Anonymized stats only
+                  </span>
+                </span>
+              </button>
+              <div className="my-1 border-t border-[var(--border-card)]" />
               <button
                 type="button"
                 role="menuitem"
@@ -163,8 +187,8 @@ export function Header({
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]"
               >
-                <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                Reset Workspace
+                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span>Reset Workspace</span>
               </button>
             </div>
           )}

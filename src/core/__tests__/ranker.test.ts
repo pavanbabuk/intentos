@@ -1,7 +1,14 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { NO_MATCH_MESSAGE, rankSubApps, type EnvironmentCapabilities } from '../ranker';
 import { SUB_APP_REGISTRY, type SubAppManifest } from '../subapp';
-import { createEmptyTelemetry, recordDissolve, recordLaunch, recordPin } from '../telemetry';
+import {
+  buildAlphaSessionSummary,
+  createEmptyTelemetry,
+  recordDissolve,
+  recordLaunch,
+  recordPin,
+  recordRankEvent,
+} from '../telemetry';
 import { mapVisibilityToDehaze, stateBus } from '../stateBus';
 
 const DEFAULT_ENV: EnvironmentCapabilities = {
@@ -204,5 +211,42 @@ describe('Local Sub-App Ranking Engine (20-query golden suite)', () => {
     expect(mapVisibilityToDehaze(85).dehazePreset).toBe('light');
     expect(mapVisibilityToDehaze(55).dehazePreset).toBe('medium');
     expect(mapVisibilityToDehaze(25).dehazePreset).toBe('heavy');
+  });
+
+  it('builds an anonymized Alpha Session Summary containing zero URLs, queries, or API keys', () => {
+    const baseTime = 1_700_000_000_000;
+    let tel = createEmptyTelemetry();
+    tel = recordLaunch(tel, 'core.comparator', baseTime);
+    tel = recordPin(tel, 'core.comparator', true, baseTime + 100);
+    tel = recordRankEvent(
+      tel,
+      { subAppId: 'core.comparator', score: 88, route: 'primary_cta', durationMs: 0.4, noMatch: false },
+      baseTime + 200
+    );
+    tel = recordRankEvent(
+      tel,
+      { subAppId: null, score: 34, route: 'none', durationMs: 0.2, noMatch: true },
+      baseTime + 300
+    );
+
+    const summary = buildAlphaSessionSummary({
+      store: tel,
+      theme: 'light',
+      viewportBucket: 'desktop',
+      openNodeCount: 2,
+      pinnedNodeCount: 1,
+      dissolvedNodeCount: 0,
+      now: baseTime + 1000,
+    });
+
+    const serialized = JSON.stringify(summary);
+    expect(summary.schemaVersion).toBe(1);
+    expect(summary.subApps['core.comparator']?.launches).toBe(1);
+    expect(summary.rankingStats.totalEvaluations).toBe(2);
+    expect(summary.rankingStats.noMatchCount).toBe(1);
+    expect(serialized).not.toMatch(/https?:\/\//i);
+    expect(serialized).not.toMatch(/sk-[a-z0-9]/i);
+    expect(serialized).not.toContain('query');
+    expect(serialized).not.toContain('apiKey');
   });
 });

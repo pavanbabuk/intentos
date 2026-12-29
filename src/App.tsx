@@ -24,10 +24,13 @@ import { createBranchNode, createStarterNode, nextNodeId } from './core/starterD
 import { isLikelyUrl, synthesizeWithDeepSeek, tryFetchReadableUrl } from './core/deepseek';
 import { rankSubApps } from './core/ranker';
 import {
+  buildAlphaSessionSummary,
+  exportAlphaSessionSummary,
   loadTelemetry,
   recordDissolve,
   recordLaunch,
   recordPin,
+  recordRankEvent,
   saveTelemetry,
   type TelemetryStore,
 } from './core/telemetry';
@@ -593,6 +596,14 @@ export default function App() {
       const rankResult = rankSubApps(trimmed, {
         telemetry: telemetryRef.current,
       });
+      telemetryRef.current = recordRankEvent(telemetryRef.current, {
+        subAppId: rankResult.top?.manifest.id ?? null,
+        score: rankResult.top?.score ?? 0,
+        route: rankResult.route,
+        durationMs: rankResult.durationMs,
+        noMatch: rankResult.noMatch,
+      });
+      saveTelemetry(telemetryRef.current);
 
       // Stage C Direct Launch for high-confidence utility intents (e.g. "clear fog" -> Full-Bleed, "open csv")
       if (rankResult.route === 'direct_launch' && rankResult.top) {
@@ -969,6 +980,24 @@ export default function App() {
     showToast('Exported intentos-workspace-v1.json');
   }, [activeNodeId, camera, dissolvedNodes, nodes, showToast, theme]);
 
+  const handleExportAlphaSummary = useCallback(() => {
+    const summary = buildAlphaSessionSummary({
+      store: telemetryRef.current,
+      theme,
+      viewportBucket: isMobile ? 'mobile' : 'desktop',
+      openNodeCount: nodes.length,
+      pinnedNodeCount: nodes.filter((n) => n.pinned).length,
+      dissolvedNodeCount: dissolvedNodes.length,
+    });
+    void exportAlphaSessionSummary(summary).then(({ copiedToClipboard }) => {
+      showToast(
+        copiedToClipboard
+          ? 'Alpha summary copied & downloaded (anonymized)'
+          : 'Downloaded intentos-alpha-summary-v1.json (anonymized)'
+      );
+    });
+  }, [dissolvedNodes.length, isMobile, nodes, showToast, theme]);
+
   // Global keyboard navigation: Cmd/Ctrl+K, F, Esc step-down (sync tierRef eliminates rapid double-Esc race)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1149,6 +1178,7 @@ export default function App() {
           onTidy={handleTidy}
           onFit={() => fitNodes(nodes)}
           onExportJson={handleExportJson}
+          onExportAlphaSummary={handleExportAlphaSummary}
           onResetWorkspace={handleResetWorkspace}
           onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
           onGoHome={() => {

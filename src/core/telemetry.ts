@@ -5,21 +5,65 @@ export interface SubAppTelemetryRecord {
   lastUsedAt: number;
 }
 
+export interface AnonymizedRankEvent {
+  subAppId: string | null;
+  score: number;
+  route: string;
+  durationMs: number;
+  noMatch: boolean;
+  timestamp: number;
+}
+
 export interface TelemetryStore {
   schemaVersion: 1;
   updatedAt: number;
   apps: Record<string, SubAppTelemetryRecord>;
+  rankEvents?: AnonymizedRankEvent[];
+}
+
+export interface AlphaSessionSummary {
+  app: 'IntentOS v2 (Private Alpha)';
+  schemaVersion: 1;
+  exportedAt: string;
+  privacyNote: 'Anonymized numeric stats only. Excludes URLs, queries, node content, and API keys.';
+  session: {
+    theme: 'light' | 'dark';
+    viewportBucket: 'mobile' | 'desktop';
+    openNodeCount: number;
+    pinnedNodeCount: number;
+    dissolvedNodeCount: number;
+  };
+  subApps: Record<
+    string,
+    {
+      launches: number;
+      pins: number;
+      quickDissolves: number;
+      pinRate: number;
+      quickDissolveRate: number;
+      usageScore: number;
+    }
+  >;
+  rankingStats: {
+    totalEvaluations: number;
+    noMatchCount: number;
+    avgScore: number;
+    avgDurationMs: number;
+    recentEvents: AnonymizedRankEvent[];
+  };
 }
 
 export const TELEMETRY_STORAGE_KEY = 'intentos:telemetry:v1';
 export const QUICK_DISSOLVE_THRESHOLD_MS = 5000;
 const HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+const MAX_RANK_EVENTS = 50;
 
 export function createEmptyTelemetry(): TelemetryStore {
   return {
     schemaVersion: 1,
     updatedAt: Date.now(),
     apps: {},
+    rankEvents: [],
   };
 }
 
@@ -36,6 +80,7 @@ export function loadTelemetry(): TelemetryStore {
       schemaVersion: 1,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
       apps: parsed.apps,
+      rankEvents: Array.isArray(parsed.rankEvents) ? parsed.rankEvents.slice(-MAX_RANK_EVENTS) : [],
     };
   } catch {
     return createEmptyTelemetry();
@@ -138,6 +183,34 @@ export function recordDissolve(
 }
 
 /**
+ * Records an anonymized ranking evaluation (no query text, no URLs, no PII).
+ */
+export function recordRankEvent(
+  store: TelemetryStore,
+  event: Omit<AnonymizedRankEvent, 'timestamp'>,
+  now = Date.now()
+): TelemetryStore {
+  const prevEvents = Array.isArray(store.rankEvents) ? store.rankEvents : [];
+  const nextEvents = [
+    ...prevEvents,
+    {
+      subAppId: event.subAppId,
+      score: Number(event.score.toFixed(1)),
+      route: event.route,
+      durationMs: Number(event.durationMs.toFixed(3)),
+      noMatch: event.noMatch,
+      timestamp: now,
+    },
+  ].slice(-MAX_RANK_EVENTS);
+
+  return {
+    ...store,
+    updatedAt: now,
+    rankEvents: nextEvents,
+  };
+}
+
+/**
  * Computes personal usage & feedback score on a 0..20 scale.
  * Unseen tools start at a neutral 10 so native sub-apps are never starved on first run.
  * Quick dissolves (<5s) apply a clear penalty; pins and decayed reuses boost up to 20.
@@ -172,4 +245,99 @@ export function computeUsageScore(
     decayedReuse: Number(decayedReuse.toFixed(2)),
     quickDissolveRate: Number(quickDissolveRate.toFixed(2)),
   };
+}
+
+/**
+ * Builds an anonymized Alpha Session Summary containing strictly numeric stats
+ * and ranking scores (zero user URLs, queries, card text, or API keys).
+ */
+export function buildAlphaSessionSummary(params: {
+  store: TelemetryStore;
+  theme: 'light' | 'dark';
+  viewportBucket: 'mobile' | 'desktop';
+  openNodeCount: number;
+  pinnedNodeCount: number;
+  dissolvedNodeCount: number;
+  now?: number;
+}): AlphaSessionSummary {
+  const { store, theme, viewportBucket, openNodeCount, pinnedNodeCount, dissolvedNodeCount } = params;
+  const now = params.now ?? Date.now();
+
+  const subApps: AlphaSessionSummary['subApps'] = {};
+  for (const [id, rec] of Object.entries(store.apps)) {
+    const usage = computeUsageScore(id, store, now);
+    subApps[id] = {
+      launches: rec.launches,
+      pins: rec.pins,
+      quickDissolves: rec.quickDissolves,
+      pinRate: usage.pinRate,
+      quickDissolveRate: usage.quickDissolveRate,
+      usageScore: usage.score,
+    };
+  }
+
+  const events = Array.isArray(store.rankEvents) ? store.rankEvents : [];
+  const totalEvaluations = events.length;
+  const noMatchCount = events.filter((e) => e.noMatch).length;
+  const avgScore =
+    totalEvaluations > 0
+      ? Number((events.reduce((s, e) => s + e.score, 0) / totalEvaluations).toFixed(1))
+      : 0;
+  const avgDurationMs =
+    totalEvaluations > 0
+      ? Number((events.reduce((s, e) => s + e.durationMs, 0) / totalEvaluations).toFixed(2))
+      : 0;
+
+  return {
+    app: 'IntentOS v2 (Private Alpha)',
+    schemaVersion: 1,
+    exportedAt: new Date(now).toISOString(),
+    privacyNote:
+      'Anonymized numeric stats only. Excludes URLs, queries, node content, and API keys.',
+    session: {
+      theme,
+      viewportBucket,
+      openNodeCount,
+      pinnedNodeCount,
+      dissolvedNodeCount,
+    },
+    subApps,
+    rankingStats: {
+      totalEvaluations,
+      noMatchCount,
+      avgScore,
+      avgDurationMs,
+      recentEvents: events.slice(-20),
+    },
+  };
+}
+
+export async function exportAlphaSessionSummary(
+  summary: AlphaSessionSummary
+): Promise<{ copiedToClipboard: boolean }> {
+  const json = JSON.stringify(summary, null, 2);
+
+  let copiedToClipboard = false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(json);
+      copiedToClipboard = true;
+    } catch {
+      copiedToClipboard = false;
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'intentos-alpha-summary-v1.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  return { copiedToClipboard };
 }
