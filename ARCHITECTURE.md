@@ -27,10 +27,12 @@ src/
 │   │   ├── AreaCurveChart.tsx
 │   │   └── FlowDiagramSvg.tsx
 │   └── subapps/         # Mounted interactive workflow views
+│       ├── ComparatorMatrixApp.tsx     # core.comparator
+│       ├── SensitivitySimulatorApp.tsx # core.sensitivity
 │       ├── GpuCompareApp.tsx
 │       ├── BatteryCompareApp.tsx
-│       ├── CsvSimulatorApp.tsx
-│       ├── FogClearDemoApp.tsx
+│       ├── CsvSimulatorApp.tsx         # core.csv_grid
+│       ├── FogClearDemoApp.tsx         # core.fog_clear
 │       └── SynthesisBranchApp.tsx
 ├── App.tsx              # Orchestration, keyboard navigation, canvas pan/zoom, persistence
 └── index.css            # Dual-theme tokens, typography, View Transitions, responsive rules
