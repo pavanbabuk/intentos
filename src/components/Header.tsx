@@ -111,15 +111,6 @@ export function Header({
           <>
             <button
               type="button"
-              onClick={onTidy}
-              className="hidden h-8 items-center gap-1.5 rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)] sm:inline-flex"
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span>Tidy</span>
-            </button>
-
-            <button
-              type="button"
               onClick={onFit}
               className="hidden h-8 items-center gap-1.5 rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)] sm:inline-flex"
             >
@@ -138,8 +129,7 @@ export function Header({
             aria-expanded={menuOpen}
             className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 text-[12px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
           >
-            <span className="hidden sm:inline">Export / Reset</span>
-            <span className="sm:hidden">Menu</span>
+            <span>More</span>
             <ChevronDown className="h-3 w-3" />
           </button>
 
@@ -148,6 +138,20 @@ export function Header({
               role="menu"
               className="popover-in absolute top-10 right-0 z-50 w-56 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] p-1.5 shadow-[var(--shadow-sheet)]"
             >
+              {hasNodes && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onTidy();
+                    setMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]"
+                >
+                  <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <span>Tidy layout</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -159,7 +163,7 @@ export function Header({
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]"
               >
                 <Bookmark className="h-3.5 w-3.5 shrink-0 text-[var(--accent-teal)]" />
-                <span>Saved Tools</span>
+                <span>Your Sub-Apps</span>
               </button>
               <button
                 type="button"

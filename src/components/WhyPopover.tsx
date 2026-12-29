@@ -17,7 +17,7 @@ function RankBreakdownView({
   return (
     <div className="mt-3 space-y-2 border-t border-[var(--border-card)] pt-2.5">
       <div className="font-mono-tabular text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-teal)]">
-        Glass-Box Rank Breakdown (0–100)
+        How it matched (0–100)
       </div>
       <div className="space-y-2">
         {entries.slice(0, 4).map((entry) => (
@@ -39,20 +39,24 @@ function RankBreakdownView({
                         : 'bg-[var(--bg-card)] text-[var(--text-muted)]'
                     }`}
                   >
-                    {entry.origin}
+                    {entry.origin === 'saved_generated'
+                      ? 'Your saved tool'
+                      : entry.origin === 'native'
+                        ? 'Built-in'
+                        : 'New tool'}
                   </span>
                 )}
               </div>
               <span className="font-mono-tabular shrink-0 font-semibold text-[var(--accent-teal)]">
-                {entry.score.toFixed(1)} · {entry.route}
+                {entry.score.toFixed(0)}/100 match
               </span>
             </div>
             <div className="font-mono-tabular mt-1 grid grid-cols-5 gap-1 text-[9.5px] text-[var(--text-muted)]">
-              <span title="Semantic Intent (max 35)">Int {entry.semanticIntent.toFixed(0)}</span>
-              <span title="Input Data Fit (max 25)">Fit {entry.inputDataFit.toFixed(0)}</span>
-              <span title="Personal Usage (max 20)">Use {entry.personalUsage.toFixed(0)}</span>
-              <span title="Local Speed (max 10)">Spd {entry.localSpeedBonus.toFixed(0)}</span>
-              <span title="Trust & Provenance (max 10)">Trs {entry.trustProvenance.toFixed(0)}</span>
+              <span title="How well it matches your words (max 35)">Intent {entry.semanticIntent.toFixed(0)}</span>
+              <span title="How well it fits your data (max 25)">Data {entry.inputDataFit.toFixed(0)}</span>
+              <span title="How often you use it (max 20)">Use {entry.personalUsage.toFixed(0)}</span>
+              <span title="Runs instantly on-device (max 10)">Speed {entry.localSpeedBonus.toFixed(0)}</span>
+              <span title="Source trust (max 10)">Trust {entry.trustProvenance.toFixed(0)}</span>
             </div>
             {entry.matchedTriggers.length > 0 && (
               <div className="mt-1 truncate text-[10px] text-[var(--text-secondary)]">
@@ -64,7 +68,7 @@ function RankBreakdownView({
       </div>
       {disqualified.length > 0 && (
         <div className="text-[10.5px] text-[var(--text-muted)]">
-          Disqualified (Stage A):{' '}
+          Not eligible here:{' '}
           {disqualified.map((d) => `${d.id} (${d.reason})`).join('; ')}
         </div>
       )}
@@ -112,7 +116,7 @@ export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
           <div className="flex items-start justify-between gap-3">
             <div>
               <span className="font-mono-tabular text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-teal)]">
-                Why? · Provenance
+                Why? · Source
               </span>
               <h4 className="mt-1 text-[15px] font-semibold text-[var(--text-ink)]">
                 {citation.sourceTitle}
@@ -186,7 +190,7 @@ export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
             </span>
             {citation.isLocalReference && (
               <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                Local Ref
+                On-device
               </span>
             )}
           </div>

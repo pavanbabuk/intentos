@@ -4,7 +4,7 @@ import type { FetchStage } from '../core/types';
 
 interface CommandPillProps {
   inputRef: React.RefObject<HTMLInputElement | null>;
-  hasActiveNode: boolean;
+  activeNodeTitle: string | null;
   fetchStage: FetchStage;
   onSubmitPrompt: (text: string) => void;
   onCancel?: () => void;
@@ -17,6 +17,14 @@ const STEERING_CHIPS: Array<{ kind: 'go-deeper' | 'counterpoints' | 'steps'; lab
   { kind: 'counterpoints', label: 'Counterpoints' },
   { kind: 'steps', label: 'Just the Steps' },
 ];
+
+/** Steering chips name the card they act on, so scope is never ambiguous. */
+export function scopedChipLabel(label: string, activeNodeTitle: string | null): string {
+  if (!activeNodeTitle) return label;
+  const scope =
+    activeNodeTitle.length > 22 ? `${activeNodeTitle.slice(0, 22).trimEnd()}…` : activeNodeTitle;
+  return `${label} · ${scope}`;
+}
 
 const STAGE_LABELS: Record<FetchStage, string> = {
   idle: '',
@@ -33,7 +41,7 @@ const STAGE_LABELS: Record<FetchStage, string> = {
 
 export function CommandPill({
   inputRef,
-  hasActiveNode,
+  activeNodeTitle,
   fetchStage,
   onSubmitPrompt,
   onCancel,
@@ -163,16 +171,16 @@ export function CommandPill({
               key={chip.kind}
               type="button"
               onClick={() => onSteer(chip.kind, chip.label)}
-              className="rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-teal-border)] hover:bg-[var(--accent-teal-soft)] hover:text-[var(--accent-teal-ink)]"
+              title={
+                activeNodeTitle
+                  ? `${chip.label} — applies to ${activeNodeTitle}`
+                  : chip.label
+              }
+              className="max-w-full truncate rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-teal-border)] hover:bg-[var(--accent-teal-soft)] hover:text-[var(--accent-teal-ink)]"
             >
-              {chip.label}
+              {scopedChipLabel(chip.label, activeNodeTitle)}
             </button>
           ))}
-          {hasActiveNode && (
-            <span className="ml-auto hidden text-[10.5px] text-[var(--text-muted)] sm:inline">
-              Applies to active card
-            </span>
-          )}
         </div>
       </div>
     </div>

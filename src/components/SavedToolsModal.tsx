@@ -25,7 +25,7 @@ export function SavedToolsModal({
       className="fixed inset-0 z-[80] flex items-center justify-center bg-[var(--bg-scrim)] p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label="Saved generated sub-apps"
+      aria-label="Your saved sub-apps"
       onClick={onClose}
     >
       <div
@@ -35,7 +35,7 @@ export function SavedToolsModal({
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="font-serif-editorial text-[22px] font-medium text-[var(--text-ink)]">
-              Saved Local Sub-Apps
+              Your Sub-Apps
             </h2>
             <p className="mt-0.5 text-[12.5px] text-[var(--text-secondary)]">
               Graduated tools stored on-device (<code className="font-mono-tabular text-[11.5px]">schemaVersion: 1</code>) and ranked locally in &lt;15ms.
@@ -72,7 +72,7 @@ export function SavedToolsModal({
                     </span>
                   </div>
                   <div className="font-mono-tabular mt-0.5 truncate text-[10.5px] text-[var(--text-muted)]">
-                    {tool.tierKind === 'sandboxed' ? 'Tier B Sandbox' : 'Tier A Parametric'} · Triggers: {tool.manifest.triggers.slice(0, 3).join(', ')}
+                    Yours · saved on this device · opens when you ask for: {tool.manifest.triggers.slice(0, 3).join(', ')}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -109,7 +109,7 @@ export function SavedToolsModal({
             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-card)] px-3 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
-            Export Saved Tools JSON
+            Export your Sub-Apps (JSON)
           </button>
           <button
             type="button"

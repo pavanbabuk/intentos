@@ -287,4 +287,9 @@ input[type="range"].intentos-slider::-moz-range-thumb {
   body {
     transition: none !important;
   }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
+  }
 }
