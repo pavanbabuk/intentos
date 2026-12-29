@@ -26,9 +26,23 @@ function RankBreakdownView({
             className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-subtle)]/70 p-2 text-[11px]"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-semibold text-[var(--text-ink)]">
-                {entry.subAppName}
-              </span>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate font-semibold text-[var(--text-ink)]">
+                  {entry.subAppName}
+                </span>
+                {entry.origin && (
+                  <span
+                    data-testid={`rank-origin-${entry.subAppId}`}
+                    className={`shrink-0 rounded px-1 py-0.5 font-mono-tabular text-[9px] font-medium ${
+                      entry.origin === 'saved_generated'
+                        ? 'border border-[var(--accent-teal-border)] bg-[var(--accent-teal-soft)] text-[var(--accent-teal-ink)]'
+                        : 'bg-[var(--bg-card)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {entry.origin}
+                  </span>
+                )}
+              </div>
               <span className="font-mono-tabular shrink-0 font-semibold text-[var(--accent-teal)]">
                 {entry.score.toFixed(1)} · {entry.route}
               </span>

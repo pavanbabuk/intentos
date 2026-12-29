@@ -9,12 +9,15 @@ export type NodeKind =
   | 'fog-clear-demo'
   | 'comparator-matrix'
   | 'sensitivity-sim'
+  | 'parametric-tool'
+  | 'sandboxed-tool'
   | 'synthesis-branch'
   | 'url-synthesis';
 
 export interface RankScoreCitation {
   subAppId: string;
   subAppName: string;
+  origin?: 'native' | 'saved_generated' | 'ephemeral_generated';
   score: number;
   route: string;
   semanticIntent: number;
@@ -75,6 +78,63 @@ export interface ComparatorRowItem {
   sourceUrl?: string;
 }
 
+export interface ParametricSliderSpec {
+  id: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultValue: number;
+  unit?: string;
+  prefix?: string;
+}
+
+export type ParametricFormulaKind =
+  | 'amortization'
+  | 'runway'
+  | 'decision_weights'
+  | 'hydration'
+  | 'compound_growth';
+
+export interface ParametricToolSpec {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  subtitle: string;
+  formulaKind: ParametricFormulaKind;
+  sliders: ParametricSliderSpec[];
+  curve: {
+    title: string;
+    primaryLabel: string;
+    secondaryLabel?: string;
+    unitPrefix?: string;
+    unitSuffix?: string;
+  };
+  comparator: {
+    title: string;
+    direction: 'higher' | 'lower';
+    labels: string[];
+    unit: string;
+  };
+  checklist: string[];
+  tradeOffDiff: Contradiction;
+  provenance: Citation[];
+  triggers: string[];
+}
+
+export interface SandboxedToolSpec {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  subtitle: string;
+  htmlBody: string;
+  css: string;
+  js: string;
+  triggers: string[];
+  defaultTier: SurfaceTier;
+  fallbackBrief: ParametricToolSpec;
+}
+
 export interface SynthesisPayload {
   subtitle: string;
   originNote?: string;
@@ -105,6 +165,9 @@ export interface SynthesisPayload {
   initialCsvText?: string;
   initialCsvName?: string;
   rankDurationMs?: number;
+  parametricSpec?: ParametricToolSpec;
+  sandboxSpec?: SandboxedToolSpec;
+  fallbackReason?: string;
 }
 
 export interface CanvasNode {
@@ -112,6 +175,7 @@ export interface CanvasNode {
   branchKey: string;
   kind: NodeKind;
   subAppId: string;
+  origin?: 'native' | 'saved_generated' | 'ephemeral_generated';
   title: string;
   eyebrow: string;
   x: number;
@@ -122,6 +186,8 @@ export interface CanvasNode {
   createdAt: number;
   openedAt?: number;
   parentId?: string;
+  ephemeralInteractions?: number;
+  graduationDismissed?: boolean;
   citations: Citation[];
   contradiction?: Contradiction;
   branches: EdgeBranch[];
@@ -163,5 +229,8 @@ export type FetchStage =
   | 'extracting'
   | 'checking'
   | 'repairing'
+  | 'synth_nomatch'
+  | 'synth_composing'
+  | 'synth_verifying'
   | 'done'
   | 'error';

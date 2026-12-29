@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowUp, Loader2, Paperclip, Search } from 'lucide-react';
+import { ArrowUp, Loader2, Paperclip, Search, X } from 'lucide-react';
 import type { FetchStage } from '../core/types';
 
 interface CommandPillProps {
@@ -7,6 +7,7 @@ interface CommandPillProps {
   hasActiveNode: boolean;
   fetchStage: FetchStage;
   onSubmitPrompt: (text: string) => void;
+  onCancel?: () => void;
   onSteer: (kind: 'go-deeper' | 'counterpoints' | 'steps', label: string) => void;
   onAttachFile: (file: File) => void;
 }
@@ -23,6 +24,9 @@ const STAGE_LABELS: Record<FetchStage, string> = {
   extracting: 'Extracting metrics…',
   checking: 'Checking contradictions…',
   repairing: 'Repairing structured JSON…',
+  synth_nomatch: 'No native tool matched…',
+  synth_composing: 'Composing custom micro-app…',
+  synth_verifying: 'Verifying sandbox…',
   done: 'Synthesis ready',
   error: 'Source unavailable — fallback opened',
 };
@@ -32,6 +36,7 @@ export function CommandPill({
   hasActiveNode,
   fetchStage,
   onSubmitPrompt,
+  onCancel,
   onSteer,
   onAttachFile,
 }: CommandPillProps) {
@@ -43,7 +48,10 @@ export function CommandPill({
     fetchStage === 'reading' ||
     fetchStage === 'extracting' ||
     fetchStage === 'checking' ||
-    fetchStage === 'repairing';
+    fetchStage === 'repairing' ||
+    fetchStage === 'synth_nomatch' ||
+    fetchStage === 'synth_composing' ||
+    fetchStage === 'synth_verifying';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,10 +68,23 @@ export function CommandPill({
         <div
           role="status"
           aria-live="polite"
+          data-testid="progress-pill"
           className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[var(--accent-teal-border)] bg-[var(--bg-pill)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--accent-teal-ink)] shadow-[var(--shadow-card)] backdrop-blur-md"
         >
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-teal)]" />
           <span className="font-mono-tabular text-[11px]">{STAGE_LABELS[fetchStage]}</span>
+          {onCancel && (
+            <button
+              type="button"
+              data-testid="cancel-synthesis-btn"
+              onClick={onCancel}
+              aria-label="Cancel synthesis"
+              className="ml-1 inline-flex items-center gap-0.5 rounded-full border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-ink)]"
+            >
+              <X className="h-2.5 w-2.5" />
+              Cancel
+            </button>
+          )}
         </div>
       )}
 

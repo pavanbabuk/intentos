@@ -25,6 +25,8 @@ interface CardShellProps {
   onSetTier: (nodeId: string, tier: SurfaceTier) => void;
   onOpenBranch: (parent: CanvasNode, branch: EdgeBranch) => void;
   onMeasureHeight: (nodeId: string, height: number) => void;
+  onSaveToolLocally?: (nodeId: string) => void;
+  onKeepEphemeral?: (nodeId: string) => void;
   children: ReactNode;
 }
 
@@ -42,6 +44,8 @@ export function CardShell({
   onSetTier,
   onOpenBranch,
   onMeasureHeight,
+  onSaveToolLocally,
+  onKeepEphemeral,
   children,
 }: CardShellProps) {
   const outerRef = useRef<HTMLDivElement>(null);
@@ -265,6 +269,47 @@ export function CardShell({
                 )}
               </div>
             </div>
+
+            {node.origin === 'ephemeral_generated' &&
+              !node.graduationDismissed &&
+              (node.pinned || (node.ephemeralInteractions ?? 0) >= 2) &&
+              onSaveToolLocally &&
+              onKeepEphemeral && (
+                <div
+                  data-testid="graduation-banner"
+                  className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-teal-border)] bg-[var(--accent-teal-soft)] px-3 py-2 text-[12px] ${
+                    tier === 'fullbleed' ? 'mx-auto w-full max-w-[1180px]' : ''
+                  }`}
+                >
+                  <span className="font-medium text-[var(--accent-teal-ink)]">
+                    Save &ldquo;{node.title}&rdquo; to your local Sub-Apps?
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="save-tool-locally-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSaveToolLocally(node.id);
+                      }}
+                      className="rounded-full bg-[var(--accent-teal)] px-3 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-teal-hover)]"
+                    >
+                      Save Locally
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="keep-ephemeral-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onKeepEphemeral(node.id);
+                      }}
+                      className="rounded-full border border-[var(--accent-teal-border)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                    >
+                      Keep Ephemeral
+                    </button>
+                  </div>
+                </div>
+              )}
           </div>
 
           {/* Mounted interactive sub-app content */}

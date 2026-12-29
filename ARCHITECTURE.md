@@ -11,22 +11,29 @@ src/
 │   ├── ranker.ts        # Deterministic 2-stage local ranker (<15ms, Stage A/B/C)
 │   ├── telemetry.ts     # Versioned local usage store (launches, pins, <5s quick-dissolve penalty)
 │   ├── stateBus.ts      # Typed Pub/Sub State Bus for live cross-card pipelines
+│   ├── savedTools.ts    # Graduated local micro-app registry (intentos:saved-tools:v1, schemaVersion: 1)
+│   ├── synthesizer/     # Phase 3 Auto-Tool Synthesis (2-Tier Safety Ladder)
+│   │   ├── parametricComposer.ts # Tier A validated JSON specs + offline & DeepSeek composers
+│   │   └── sandboxedApp.ts       # Tier B strict-CSP HTML/CSS/JS micro-app builder + sanitizer
 │   ├── layout.ts        # Deterministic non-overlapping placement, Tidy grid, Fit camera math
 │   ├── storage.ts       # Versioned localStorage persistence, Export JSON, Reset Workspace
 │   ├── csv.ts           # Zero-dependency CSV parser and serializer
 │   ├── deepseek.ts      # Opt-in r.jina.ai + DeepSeek strict JSON extractor with 1 silent repair retry
 │   ├── starterData.ts   # Local starter datasets, metrics, contradictions, and branch synthesis templates
 │   └── __tests__/
-│       └── ranker.test.ts # 20-query golden ranking suite + capability gate + telemetry + State Bus tests
+│       ├── ranker.test.ts # 20-query golden ranking suite + capability gate + telemetry + State Bus tests
+│       └── phase3.test.ts # noMatch synthesis trigger, Tier A validation, Tier B CSP, Graduation Loop
 ├── components/
 │   ├── Header.tsx       # Whisper-quiet top bar (wordmark, privacy pill, theme/tidy/fit/export/api key)
 │   ├── WelcomeState.tsx # First-run empty state with 3 instant starters + Fog Clear demo launcher
-│   ├── CommandPill.tsx  # Floating Cmd/Ctrl+K Spotlight bar + steering chips + file drop/upload
-│   ├── CardShell.tsx    # Persistent 3-tier morphing card shell (Canvas / Focus Sheet / Full-Bleed)
-│   ├── WhyPopover.tsx   # Floating inline citation popover (desktop) / bottom sheet (mobile)
+│   ├── CommandPill.tsx  # Floating Cmd/Ctrl+K Spotlight bar + steering chips + file drop/upload + cancelable synthesis progress
+│   ├── CardShell.tsx    # Persistent 3-tier morphing card shell (Canvas / Focus Sheet / Full-Bleed) + Graduation Banner
+│   ├── WhyPopover.tsx   # Floating inline citation popover (desktop) / bottom sheet (mobile) + origin badges
 │   ├── ContradictionBanner.tsx
 │   ├── DissolvedPill.tsx
 │   ├── ApiKeyModal.tsx
+│   ├── SavedToolsModal.tsx # Inspect, launch, export, and delete graduated local sub-apps
+│   ├── SandboxedSubApp.tsx # Strict CSP iframe host + typed postMessage bridge + 3s boot watchdog
 │   ├── charts/          # Code-first reactive inline SVGs
 │   │   ├── RangeComparisonChart.tsx
 │   │   ├── AreaCurveChart.tsx
@@ -34,6 +41,7 @@ src/
 │   └── subapps/         # Mounted interactive workflow views
 │       ├── ComparatorMatrixApp.tsx     # core.comparator
 │       ├── SensitivitySimulatorApp.tsx # core.sensitivity
+│       ├── ParametricToolApp.tsx       # Tier A synthesized tool renderer
 │       ├── GpuCompareApp.tsx
 │       ├── BatteryCompareApp.tsx
 │       ├── CsvSimulatorApp.tsx         # core.csv_grid
@@ -64,3 +72,9 @@ All open canvas nodes render inside a single flat keyed React list (`nodes.map(n
 - Workspace state is stamped with `schemaVersion: 1` under `intentos:workspace:v1`.
 - Export JSON omits API keys (`intentos:deepseek_key`).
 - Live URL queries try `r.jina.ai` markdown extraction first (falling back to direct fetch), report staged progress (`Reading sources → Extracting metrics → Checking contradictions...`), execute **1 silent JSON repair retry** on malformed model output, and fall back inline to paste-text / `.csv`/`.md`/`.txt` drop when blocked or paywalled.
+
+### 5. Auto-Tool Synthesis & Local Graduation Loop (Phase 3)
+- When the local ranker returns `noMatch: true` (`score < 50`), IntentOS invokes a cancelable 2-tier Auto-Tool Synthesizer with staged progress (`No native tool matched… → Composing custom micro-app… → Verifying sandbox…`).
+- **Tier A (`ParametricToolSpec`)**: Runtime-validated JSON composing native theme-aware primitives (`Slider`, `AreaCurveChart`, `RangeComparisonChart`, checklist, trade-off callout). Runs 100% locally offline for unmapped intents or via opt-in DeepSeek with 1 silent repair retry.
+- **Tier B (`SandboxedToolSpec`)**: Custom interactive micro-apps rendered strictly inside `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, `allow-top-navigation`, or `allow-forms`) with an injected strict CSP (`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none';`), typed `postMessage` theme/state bridge, and a 3-second boot watchdog falling back cleanly to Tier A.
+- **Graduation Loop (`src/core/savedTools.ts`)**: Generated tools boot as `ephemeral_generated`. Pinning or interacting `>= 2` times surfaces an inline save prompt. Graduating upgrades `origin` to `saved_generated` in `intentos:saved-tools:v1` (`schemaVersion: 1`), immediately registering the manifest in the local ranker so matching queries launch it directly in `< 15ms` with zero LLM calls.

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   ChevronDown,
   ClipboardList,
   Download,
@@ -21,6 +22,7 @@ interface HeaderProps {
   onFit: () => void;
   onExportJson: () => void;
   onExportAlphaSummary: () => void;
+  onOpenSavedTools: () => void;
   onResetWorkspace: () => void;
   onOpenApiKeyModal: () => void;
   onGoHome: () => void;
@@ -35,6 +37,7 @@ export function Header({
   onFit,
   onExportJson,
   onExportAlphaSummary,
+  onOpenSavedTools,
   onResetWorkspace,
   onOpenApiKeyModal,
   onGoHome,
@@ -145,6 +148,19 @@ export function Header({
               role="menu"
               className="popover-in absolute top-10 right-0 z-50 w-56 rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] p-1.5 shadow-[var(--shadow-sheet)]"
             >
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="open-saved-tools-btn"
+                onClick={() => {
+                  onOpenSavedTools();
+                  setMenuOpen(false);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-[var(--text-ink)] hover:bg-[var(--bg-subtle)]"
+              >
+                <Bookmark className="h-3.5 w-3.5 shrink-0 text-[var(--accent-teal)]" />
+                <span>Saved Tools</span>
+              </button>
               <button
                 type="button"
                 role="menuitem"
