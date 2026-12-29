@@ -7,8 +7,24 @@ export type NodeKind =
   | 'battery-compare'
   | 'csv-simulator'
   | 'fog-clear-demo'
+  | 'comparator-matrix'
+  | 'sensitivity-sim'
   | 'synthesis-branch'
   | 'url-synthesis';
+
+export interface RankScoreCitation {
+  subAppId: string;
+  subAppName: string;
+  score: number;
+  route: string;
+  semanticIntent: number;
+  inputDataFit: number;
+  personalUsage: number;
+  localSpeedBonus: number;
+  trustProvenance: number;
+  matchedTriggers: string[];
+  disqualified?: Array<{ id: string; reason: string }>;
+}
 
 export interface Citation {
   id: string;
@@ -18,6 +34,7 @@ export interface Citation {
   quote: string;
   note?: string;
   isLocalReference?: boolean;
+  rankBreakdown?: RankScoreCitation[];
 }
 
 export interface Contradiction {
@@ -48,6 +65,16 @@ export interface MetricBarItem {
   citationId?: string;
 }
 
+export interface ComparatorRowItem {
+  id: string;
+  option: string;
+  priceMonthly: number;
+  capabilityScore: number;
+  latencyMs: number;
+  notes: string;
+  sourceUrl?: string;
+}
+
 export interface SynthesisPayload {
   subtitle: string;
   originNote?: string;
@@ -63,6 +90,21 @@ export interface SynthesisPayload {
   rawSourceText?: string;
   needsManualInput?: boolean;
   errorMessage?: string;
+  noMatchMessage?: string;
+  primaryLauncher?: {
+    subAppId: string;
+    label: string;
+    score: number;
+  };
+  secondaryLauncher?: {
+    subAppId: string;
+    label: string;
+    score: number;
+  };
+  comparatorSeed?: ComparatorRowItem[];
+  initialCsvText?: string;
+  initialCsvName?: string;
+  rankDurationMs?: number;
 }
 
 export interface CanvasNode {
@@ -78,6 +120,7 @@ export interface CanvasNode {
   height?: number;
   pinned: boolean;
   createdAt: number;
+  openedAt?: number;
   parentId?: string;
   citations: Citation[];
   contradiction?: Contradiction;

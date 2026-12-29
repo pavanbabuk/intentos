@@ -142,7 +142,7 @@ export function createStarterNode(kind: NodeKind, x = 0, y = 0): CanvasNode {
       id: nextNodeId('gpu'),
       branchKey: 'starter-gpu-compare',
       kind: 'gpu-compare',
-      subAppId: 'gpu-compare',
+      subAppId: 'core.comparator',
       title: 'H100 cloud pricing diverges once networking & utilization kick in.',
       eyebrow: 'Infrastructure Model · Local Ref',
       x,
@@ -150,6 +150,7 @@ export function createStarterNode(kind: NodeKind, x = 0, y = 0): CanvasNode {
       width: DEFAULT_CARD_WIDTH,
       pinned: false,
       createdAt,
+      openedAt: createdAt,
       citations: GPU_CITATIONS,
       contradiction: GPU_CONTRADICTION,
       branches: [
@@ -167,7 +168,7 @@ export function createStarterNode(kind: NodeKind, x = 0, y = 0): CanvasNode {
       id: nextNodeId('bat'),
       branchKey: 'starter-battery-compare',
       kind: 'battery-compare',
-      subAppId: 'battery-compare',
+      subAppId: 'core.sensitivity',
       title: 'Solid-state leads energy density, while LFP still owns cycle economics.',
       eyebrow: 'Chemistry Comparison · Local Ref',
       x,
@@ -175,6 +176,7 @@ export function createStarterNode(kind: NodeKind, x = 0, y = 0): CanvasNode {
       width: DEFAULT_CARD_WIDTH,
       pinned: false,
       createdAt,
+      openedAt: createdAt,
       citations: BATTERY_CITATIONS,
       contradiction: BATTERY_CONTRADICTION,
       branches: [
@@ -192,14 +194,15 @@ export function createStarterNode(kind: NodeKind, x = 0, y = 0): CanvasNode {
       id: nextNodeId('csv'),
       branchKey: 'starter-csv-simulator',
       kind: 'csv-simulator',
-      subAppId: 'csv-simulator',
+      subAppId: 'core.csv_grid',
       title: 'Interactive unit economics grid — edit rows or drop any local CSV.',
-      eyebrow: 'Local CSV Workbench',
+      eyebrow: 'Local CSV / Data Grid',
       x,
       y,
       width: DEFAULT_CARD_WIDTH,
       pinned: false,
       createdAt,
+      openedAt: createdAt,
       citations: CSV_CITATIONS,
       contradiction: CSV_CONTRADICTION,
       branches: [
@@ -212,19 +215,81 @@ export function createStarterNode(kind: NodeKind, x = 0, y = 0): CanvasNode {
     };
   }
 
+  if (kind === 'comparator-matrix') {
+    return {
+      id: nextNodeId('cmp'),
+      branchKey: 'core-comparator-matrix',
+      kind: 'comparator-matrix',
+      subAppId: 'core.comparator',
+      title: 'Comparator Matrix — rank options, URLs, or pasted specs.',
+      eyebrow: 'Native Sub-App · core.comparator',
+      x,
+      y,
+      width: DEFAULT_CARD_WIDTH,
+      pinned: false,
+      createdAt,
+      openedAt: createdAt,
+      citations: [
+        {
+          id: 'cmp-cit-local',
+          label: 'Matrix Origin',
+          sourceTitle: 'Local Comparator Parser & DeepSeek Extractor',
+          url: 'local://core/comparator',
+          quote: 'Parses markdown tables, bullet metrics, and URL excerpts locally—or via r.jina.ai + DeepSeek strict JSON when an API key is configured.',
+          isLocalReference: true,
+        },
+      ],
+      branches: [
+        { branchKey: 'matrix-counterpoints', label: 'Hidden Trade-offs', kind: 'counterpoints' },
+        { branchKey: 'matrix-steps', label: 'Evaluation Checklist', kind: 'steps' },
+      ],
+    };
+  }
+
+  if (kind === 'sensitivity-sim') {
+    return {
+      id: nextNodeId('sen'),
+      branchKey: 'core-sensitivity-sim',
+      kind: 'sensitivity-sim',
+      subAppId: 'core.sensitivity',
+      title: 'Sensitivity Curve Simulator — live State Bus broadcaster.',
+      eyebrow: 'Native Sub-App · core.sensitivity',
+      x,
+      y,
+      width: DEFAULT_CARD_WIDTH,
+      pinned: false,
+      createdAt,
+      openedAt: createdAt,
+      citations: [
+        {
+          id: 'sen-cit-bus',
+          label: 'State Bus',
+          sourceTitle: 'Typed Pub/Sub State Bus',
+          url: 'local://core/state-bus',
+          quote: 'Publishes marginShiftBps to Local CSV / Data Grid and visibilityLevel / dehazePreset to Fog Clear in real time.',
+          isLocalReference: true,
+        },
+      ],
+      branches: [
+        { branchKey: 'sensitivity-stress-notes', label: 'Tail Risk Scenarios', kind: 'counterpoints' },
+      ],
+    };
+  }
+
   // fog-clear-demo
   return {
     id: nextNodeId('fog'),
     branchKey: 'starter-fog-clear-demo',
     kind: 'fog-clear-demo',
-    subAppId: 'fog-clear-demo',
+    subAppId: 'core.fog_clear',
     title: 'Optical Fog Clear — code-first canvas reveal simulator.',
-    eyebrow: 'Interactive Optics Demo',
+    eyebrow: 'Native Sub-App · core.fog_clear',
     x,
     y,
     width: DEFAULT_CARD_WIDTH,
     pinned: false,
     createdAt,
+    openedAt: createdAt,
     citations: [],
     branches: [
       { branchKey: 'canvas-compositing-notes', label: 'Compositing Steps', kind: 'steps' },

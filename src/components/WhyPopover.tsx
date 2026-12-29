@@ -8,6 +8,56 @@ interface WhyPopoverProps {
   onClose: () => void;
 }
 
+function RankBreakdownView({
+  entries,
+}: {
+  entries: NonNullable<ActiveCitationState['citation']['rankBreakdown']>;
+}) {
+  const disqualified = entries[0]?.disqualified ?? [];
+  return (
+    <div className="mt-3 space-y-2 border-t border-[var(--border-card)] pt-2.5">
+      <div className="font-mono-tabular text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-teal)]">
+        Glass-Box Rank Breakdown (0–100)
+      </div>
+      <div className="space-y-2">
+        {entries.slice(0, 4).map((entry) => (
+          <div
+            key={entry.subAppId}
+            className="rounded-lg border border-[var(--border-card)] bg-[var(--bg-subtle)]/70 p-2 text-[11px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-semibold text-[var(--text-ink)]">
+                {entry.subAppName}
+              </span>
+              <span className="font-mono-tabular shrink-0 font-semibold text-[var(--accent-teal)]">
+                {entry.score.toFixed(1)} · {entry.route}
+              </span>
+            </div>
+            <div className="font-mono-tabular mt-1 grid grid-cols-5 gap-1 text-[9.5px] text-[var(--text-muted)]">
+              <span title="Semantic Intent (max 35)">Int {entry.semanticIntent.toFixed(0)}</span>
+              <span title="Input Data Fit (max 25)">Fit {entry.inputDataFit.toFixed(0)}</span>
+              <span title="Personal Usage (max 20)">Use {entry.personalUsage.toFixed(0)}</span>
+              <span title="Local Speed (max 10)">Spd {entry.localSpeedBonus.toFixed(0)}</span>
+              <span title="Trust & Provenance (max 10)">Trs {entry.trustProvenance.toFixed(0)}</span>
+            </div>
+            {entry.matchedTriggers.length > 0 && (
+              <div className="mt-1 truncate text-[10px] text-[var(--text-secondary)]">
+                Matched: {entry.matchedTriggers.join(', ')}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {disqualified.length > 0 && (
+        <div className="text-[10.5px] text-[var(--text-muted)]">
+          Disqualified (Stage A):{' '}
+          {disqualified.map((d) => `${d.id} (${d.reason})`).join('; ')}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -42,7 +92,7 @@ export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
       >
         <div
           ref={panelRef}
-          className="bottom-sheet-in w-full rounded-t-2xl border-t border-[var(--border-card)] bg-[var(--bg-card)] p-5 shadow-[var(--shadow-sheet)]"
+          className="bottom-sheet-in max-h-[82vh] w-full overflow-y-auto rounded-t-2xl border-t border-[var(--border-card)] bg-[var(--bg-card)] p-5 shadow-[var(--shadow-sheet)]"
         >
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-subtle)]" />
           <div className="flex items-start justify-between gap-3">
@@ -66,6 +116,9 @@ export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
           <blockquote className="mt-3 rounded-xl border border-[var(--border-card)] bg-[var(--bg-subtle)] p-3 text-[13px] leading-relaxed text-[var(--text-ink)]">
             “{citation.quote}”
           </blockquote>
+          {citation.rankBreakdown && citation.rankBreakdown.length > 0 && (
+            <RankBreakdownView entries={citation.rankBreakdown} />
+          )}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
             <span className="font-mono-tabular truncate">{citation.url}</span>
             {isExternal && (
@@ -89,8 +142,8 @@ export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
   }
 
   // Desktop viewport-clamped floating popover right beside the metric/claim
-  const popW = 340;
-  const popH = 220;
+  const popW = citation.rankBreakdown ? 390 : 340;
+  const popH = citation.rankBreakdown ? 380 : 220;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
@@ -108,8 +161,8 @@ export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
       ref={panelRef}
       role="dialog"
       aria-label={`Source citation: ${citation.sourceTitle}`}
-      className="popover-in fixed z-[70] w-[340px] max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] p-4 shadow-[var(--shadow-sheet)]"
-      style={{ top, left }}
+      className="popover-in fixed z-[70] max-h-[calc(100vh-32px)] max-w-[calc(100vw-32px)] overflow-y-auto rounded-xl border border-[var(--border-card)] bg-[var(--bg-card)] p-4 shadow-[var(--shadow-sheet)]"
+      style={{ top, left, width: popW }}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
@@ -140,6 +193,10 @@ export function WhyPopover({ active, isMobile, onClose }: WhyPopoverProps) {
       <blockquote className="mt-2.5 border-l-2 border-[var(--accent-teal)] pl-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
         “{citation.quote}”
       </blockquote>
+
+      {citation.rankBreakdown && citation.rankBreakdown.length > 0 && (
+        <RankBreakdownView entries={citation.rankBreakdown} />
+      )}
 
       <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
         <span className="font-mono-tabular truncate">{citation.url}</span>
