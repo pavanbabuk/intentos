@@ -34,6 +34,25 @@ import {
   saveTelemetry,
   type TelemetryStore,
 } from './core/telemetry';
+import { SUB_APP_REGISTRY } from './core/subapp';
+import {
+  buildSavedToolManifest,
+  deleteSavedTool,
+  exportSavedToolsJson,
+  loadSavedTools,
+  saveSavedTools,
+  upsertSavedTool,
+  type SavedToolEntry,
+  type SavedToolsStore,
+} from './core/savedTools';
+import {
+  composeLocalParametricSpec,
+  generateParametricSpecWithDeepSeek,
+} from './core/synthesizer/parametricComposer';
+import {
+  composeLocalSandboxedSpec,
+  isVisualWidgetIntent,
+} from './core/synthesizer/sandboxedApp';
 import { stateBus } from './core/stateBus';
 import type {
   ActiveCitationState,
@@ -55,12 +74,15 @@ import { CardShell } from './components/CardShell';
 import { WhyPopover } from './components/WhyPopover';
 import { DissolvedPill } from './components/DissolvedPill';
 import { ApiKeyModal } from './components/ApiKeyModal';
+import { SavedToolsModal } from './components/SavedToolsModal';
+import { SandboxedSubApp } from './components/SandboxedSubApp';
 import { GpuCompareApp } from './components/subapps/GpuCompareApp';
 import { BatteryCompareApp } from './components/subapps/BatteryCompareApp';
 import { CsvSimulatorApp } from './components/subapps/CsvSimulatorApp';
 import { FogClearDemoApp } from './components/subapps/FogClearDemoApp';
 import { ComparatorMatrixApp } from './components/subapps/ComparatorMatrixApp';
 import { SensitivitySimulatorApp } from './components/subapps/SensitivitySimulatorApp';
+import { ParametricToolApp } from './components/subapps/ParametricToolApp';
 import { SynthesisBranchApp } from './components/subapps/SynthesisBranchApp';
 
 interface ExpandedState {
@@ -148,16 +170,27 @@ export default function App() {
   const [pulsingNodeId, setPulsingNodeId] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState<string>(() => loadApiKey());
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
+  const [savedTools, setSavedTools] = useState<SavedToolsStore>(() => loadSavedTools());
+  const [savedToolsModalOpen, setSavedToolsModalOpen] = useState(false);
   const [fetchStage, setFetchStage] = useState<FetchStage>('idle');
   const [toast, setToast] = useState<string | null>(null);
 
   const tierRef = useRef<ExpandedState | null>(null);
   const activeCitationRef = useRef<ActiveCitationState | null>(null);
   const apiKeyModalOpenRef = useRef<boolean>(false);
+  const savedToolsModalOpenRef = useRef<boolean>(false);
+  const savedToolsRef = useRef<SavedToolsStore>(savedTools);
+  const synthAbortRef = useRef<AbortController | null>(null);
   const telemetryRef = useRef<TelemetryStore>(loadTelemetry());
   tierRef.current = expanded;
   activeCitationRef.current = activeCitation;
   apiKeyModalOpenRef.current = apiKeyModalOpen;
+  savedToolsModalOpenRef.current = savedToolsModalOpen;
+  savedToolsRef.current = savedTools;
+
+  useEffect(() => {
+    saveSavedTools(savedTools);
+  }, [savedTools]);
   const [windowDragOver, setWindowDragOver] = useState(false);
 
   const commandInputRef = useRef<HTMLInputElement>(null);
@@ -317,8 +350,62 @@ export default function App() {
     [activeNodeId, commitNewNode, focusAndDeduplicate, nodes]
   );
 
+  const handleLaunchSavedTool = useCallback(
+    (entry: SavedToolEntry, extraRankCit?: Citation) => {
+      const branchKey = `saved-${entry.manifest.id}`;
+      const existing = nodes.find((n) => n.branchKey === branchKey);
+      if (existing) {
+        focusAndDeduplicate(existing, `Already open — jumped to ${entry.manifest.name}`);
+        return;
+      }
+      const parent = nodes.find((n) => n.id === activeNodeId);
+      const slot = findOpenSlot(
+        nodes,
+        DEFAULT_CARD_WIDTH,
+        entry.tierKind === 'sandboxed' ? 460 : 580,
+        measuredHeightsRef.current,
+        parent
+      );
+      const now = Date.now();
+      const baseCitations = entry.parametricSpec?.provenance || [];
+      const newNode: CanvasNode = {
+        id: nextNodeId(entry.tierKind === 'sandboxed' ? 'sbx' : 'prm'),
+        branchKey,
+        kind: entry.tierKind === 'sandboxed' ? 'sandboxed-tool' : 'parametric-tool',
+        subAppId: entry.manifest.id,
+        origin: 'saved_generated',
+        title: entry.manifest.name,
+        eyebrow:
+          entry.tierKind === 'sandboxed'
+            ? 'Saved Micro-App · Tier B Sandbox'
+            : 'Saved Micro-App · Tier A Parametric',
+        x: slot.x,
+        y: slot.y,
+        width: DEFAULT_CARD_WIDTH,
+        pinned: false,
+        createdAt: now,
+        openedAt: now,
+        citations: extraRankCit ? [...baseCitations, extraRankCit] : baseCitations,
+        branches: [],
+        payload: {
+          subtitle: entry.manifest.description || '',
+          summaryBullets: [],
+          parametricSpec: entry.parametricSpec,
+          sandboxSpec: entry.sandboxSpec,
+        },
+      };
+      commitNewNode(newNode, true, entry.manifest.defaultTier);
+    },
+    [activeNodeId, commitNewNode, focusAndDeduplicate, nodes]
+  );
+
   const handleLaunchSubAppById = useCallback(
-    (subAppId: string, opts?: { initialTier?: SurfaceTier }) => {
+    (subAppId: string, opts?: { initialTier?: SurfaceTier }, extraRankCit?: Citation) => {
+      const savedEntry = savedToolsRef.current.tools.find((t) => t.manifest.id === subAppId);
+      if (savedEntry) {
+        handleLaunchSavedTool(savedEntry, extraRankCit);
+        return;
+      }
       switch (subAppId) {
         case 'core.comparator':
           handleLaunchStarter('comparator-matrix', opts);
@@ -337,8 +424,64 @@ export default function App() {
           break;
       }
     },
-    [handleLaunchStarter]
+    [handleLaunchSavedTool, handleLaunchStarter]
   );
+
+  const handleCancelSynthesis = useCallback(() => {
+    synthAbortRef.current?.abort();
+    synthAbortRef.current = null;
+    setFetchStage('idle');
+    showToast('Synthesis canceled');
+  }, [showToast]);
+
+  const handleNodeInteract = useCallback((nodeId: string) => {
+    setNodes((prev) =>
+      prev.map((n) =>
+        n.id === nodeId && n.origin === 'ephemeral_generated'
+          ? { ...n, ephemeralInteractions: (n.ephemeralInteractions ?? 0) + 1 }
+          : n
+      )
+    );
+  }, []);
+
+  const handleSaveToolLocally = useCallback(
+    (nodeId: string) => {
+      const target = nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+      const tierKind = target.kind === 'sandboxed-tool' ? 'sandboxed' : 'parametric';
+      const nextStore = upsertSavedTool(savedToolsRef.current, {
+        tierKind,
+        parametricSpec: target.payload?.parametricSpec,
+        sandboxSpec: target.payload?.sandboxSpec,
+        interactionCount: target.ephemeralInteractions ?? 1,
+      });
+      savedToolsRef.current = nextStore;
+      setSavedTools(nextStore);
+      setNodes((prev) =>
+        prev.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                origin: 'saved_generated',
+                eyebrow:
+                  tierKind === 'sandboxed'
+                    ? 'Saved Micro-App · Tier B Sandbox'
+                    : 'Saved Micro-App · Tier A Parametric',
+                graduationDismissed: true,
+              }
+            : n
+        )
+      );
+      showToast(`Saved "${target.title}" to local Sub-Apps`);
+    },
+    [nodes, showToast]
+  );
+
+  const handleKeepEphemeral = useCallback((nodeId: string) => {
+    setNodes((prev) =>
+      prev.map((n) => (n.id === nodeId ? { ...n, graduationDismissed: true } : n))
+    );
+  }, []);
 
   const handleOpenBranch = useCallback(
     (parent: CanvasNode, branch: EdgeBranch) => {
@@ -592,8 +735,13 @@ export default function App() {
         return;
       }
 
-      // Run deterministic 2-stage local Sub-App Ranker (<15ms, zero LLM calls)
+      // Run deterministic 2-stage local Sub-App Ranker (<15ms, zero LLM calls) over native + graduated tools
+      const allManifests = [
+        ...SUB_APP_REGISTRY,
+        ...savedToolsRef.current.tools.map((t) => t.manifest),
+      ];
       const rankResult = rankSubApps(trimmed, {
+        manifests: allManifests,
         telemetry: telemetryRef.current,
       });
       telemetryRef.current = recordRankEvent(telemetryRef.current, {
@@ -605,22 +753,11 @@ export default function App() {
       });
       saveTelemetry(telemetryRef.current);
 
-      // Stage C Direct Launch for high-confidence utility intents (e.g. "clear fog" -> Full-Bleed, "open csv")
-      if (rankResult.route === 'direct_launch' && rankResult.top) {
-        const topId = rankResult.top.manifest.id;
-        showToast(
-          `Launched ${rankResult.top.manifest.name} (score ${rankResult.top.score.toFixed(0)} · ${rankResult.durationMs.toFixed(2)}ms)`
-        );
-        handleLaunchSubAppById(topId, {
-          initialTier: rankResult.top.manifest.defaultTier,
-        });
-        return;
-      }
-
-      // Build Glass-Box ranking breakdown citation for inline Why? popover
+      // Build Glass-Box ranking breakdown citation (with origin) for inline Why? popover
       const rankCitations: RankScoreCitation[] = rankResult.ranked.map((r) => ({
         subAppId: r.manifest.id,
         subAppName: r.manifest.name,
+        origin: r.manifest.origin,
         score: r.score,
         route: r.route,
         semanticIntent: r.breakdown.semanticIntent,
@@ -641,13 +778,170 @@ export default function App() {
         sourceTitle: `Deterministic 2-Stage Ranker (${rankResult.durationMs.toFixed(2)}ms)`,
         url: 'local://core/ranker',
         quote: rankResult.noMatch
-          ? `Top score ${rankResult.top?.score.toFixed(1) ?? '0'} fell below threshold 50. Returning safe fallback.`
-          : `Top match "${rankResult.top?.manifest.name}" scored ${rankResult.top?.score.toFixed(1)}/100 → ${rankResult.route}.`,
+          ? `Top score ${rankResult.top?.score.toFixed(1) ?? '0'} fell below threshold 50 → Auto-Tool Synthesizer.`
+          : `Top match "${rankResult.top?.manifest.name}" (${rankResult.top?.manifest.origin}) scored ${rankResult.top?.score.toFixed(1)}/100 → ${rankResult.route}.`,
         isLocalReference: true,
         rankBreakdown: rankCitations,
       };
 
-      // Open-ended query with DeepSeek if key present, else local contextual branch
+      // Stage C Direct Launch for high-confidence native or saved_generated tools
+      if (rankResult.route === 'direct_launch' && rankResult.top) {
+        const topId = rankResult.top.manifest.id;
+        showToast(
+          `Launched ${rankResult.top.manifest.name} (${rankResult.top.manifest.origin} · score ${rankResult.top.score.toFixed(0)} · ${rankResult.durationMs.toFixed(2)}ms)`
+        );
+        handleLaunchSubAppById(
+          topId,
+          { initialTier: rankResult.top.manifest.defaultTier },
+          rankCitation
+        );
+        return;
+      }
+
+      // Phase 3: Auto-Tool Synthesizer (2-Tier Safety Ladder) when score < 50
+      if (rankResult.noMatch) {
+        const controller = new AbortController();
+        synthAbortRef.current?.abort();
+        synthAbortRef.current = controller;
+
+        const waitStep = (ms: number) =>
+          new Promise<void>((resolve, reject) => {
+            const t = window.setTimeout(resolve, ms);
+            controller.signal.addEventListener(
+              'abort',
+              () => {
+                window.clearTimeout(t);
+                reject(new DOMException('Canceled', 'AbortError'));
+              },
+              { once: true }
+            );
+          });
+
+        try {
+          setFetchStage('synth_nomatch');
+          await waitStep(180);
+          setFetchStage('synth_composing');
+
+          const useTierB = isVisualWidgetIntent(trimmed);
+          const parent = nodes.find((n) => n.id === activeNodeId);
+          const now = Date.now();
+
+          if (useTierB) {
+            const sandboxSpec = composeLocalSandboxedSpec(trimmed);
+            await waitStep(200);
+            setFetchStage('synth_verifying');
+            await waitStep(160);
+            if (controller.signal.aborted) return;
+
+            const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 470, measuredHeightsRef.current, parent);
+            const manifest = buildSavedToolManifest({
+              tierKind: 'sandboxed',
+              sandboxSpec,
+              origin: 'ephemeral_generated',
+            });
+            const sbxNode: CanvasNode = {
+              id: nextNodeId('sbx'),
+              branchKey: slugifyBranchKey(`eph-${sandboxSpec.id}`),
+              kind: 'sandboxed-tool',
+              subAppId: manifest.id,
+              origin: 'ephemeral_generated',
+              title: sandboxSpec.name,
+              eyebrow: 'Ephemeral Micro-App · Tier B Sandbox',
+              x: slot.x,
+              y: slot.y,
+              width: DEFAULT_CARD_WIDTH,
+              pinned: false,
+              createdAt: now,
+              openedAt: now,
+              parentId: parent?.id,
+              ephemeralInteractions: 0,
+              citations: [...sandboxSpec.fallbackBrief.provenance, rankCitation],
+              branches: [],
+              payload: {
+                subtitle: sandboxSpec.subtitle,
+                summaryBullets: [],
+                sandboxSpec,
+                parametricSpec: sandboxSpec.fallbackBrief,
+                rankDurationMs: rankResult.durationMs,
+              },
+            };
+            commitNewNode(sbxNode, true);
+            showToast(`Composed "${sandboxSpec.name}" in strict CSP sandbox`);
+          } else {
+            let parametricSpec;
+            let originNote = 'Composed locally (Tier A parametric JSON, zero API calls)';
+            if (apiKey) {
+              const deepRes = await generateParametricSpecWithDeepSeek({
+                query: trimmed,
+                apiKey,
+                signal: controller.signal,
+              });
+              parametricSpec = deepRes.spec;
+              originNote = deepRes.usedFallback
+                ? 'DeepSeek schema fell back cleanly to local Tier A composer'
+                : deepRes.usedRepairRetry
+                ? 'Composed via DeepSeek (1 silent schema repair retry)'
+                : 'Composed via DeepSeek strict JSON schema';
+            } else {
+              await waitStep(220);
+              parametricSpec = composeLocalParametricSpec(trimmed);
+            }
+
+            setFetchStage('synth_verifying');
+            await waitStep(150);
+            if (controller.signal.aborted) return;
+
+            const slot = findOpenSlot(nodes, DEFAULT_CARD_WIDTH, 580, measuredHeightsRef.current, parent);
+            const manifest = buildSavedToolManifest({
+              tierKind: 'parametric',
+              parametricSpec,
+              origin: 'ephemeral_generated',
+            });
+            const paramNode: CanvasNode = {
+              id: nextNodeId('prm'),
+              branchKey: slugifyBranchKey(`eph-${parametricSpec.id}`),
+              kind: 'parametric-tool',
+              subAppId: manifest.id,
+              origin: 'ephemeral_generated',
+              title: parametricSpec.name,
+              eyebrow: 'Ephemeral Micro-App · Tier A Parametric',
+              x: slot.x,
+              y: slot.y,
+              width: DEFAULT_CARD_WIDTH,
+              pinned: false,
+              createdAt: now,
+              openedAt: now,
+              parentId: parent?.id,
+              ephemeralInteractions: 0,
+              citations: [...parametricSpec.provenance, rankCitation],
+              contradiction: parametricSpec.tradeOffDiff,
+              branches: [],
+              payload: {
+                subtitle: parametricSpec.subtitle,
+                originNote,
+                summaryBullets: [],
+                parametricSpec,
+                rankDurationMs: rankResult.durationMs,
+              },
+            };
+            commitNewNode(paramNode, true);
+            showToast(`Composed "${parametricSpec.name}" · pin to save locally`);
+          }
+          setFetchStage('idle');
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError') return;
+          setFetchStage('error');
+          showToast('Synthesis interrupted — try again');
+          window.setTimeout(() => setFetchStage('idle'), 900);
+        } finally {
+          if (synthAbortRef.current === controller) {
+            synthAbortRef.current = null;
+          }
+        }
+        return;
+      }
+
+      // Open-ended query with matched native/secondary tool
       const key = slugifyBranchKey(trimmed);
       const existing = nodes.find((n) => n.branchKey === key);
       if (existing) {
@@ -705,7 +999,6 @@ export default function App() {
               ...result.payload,
               primaryLauncher,
               secondaryLauncher,
-              noMatchMessage: rankResult.noMatchMessage,
               rankDurationMs: rankResult.durationMs,
             },
           };
@@ -733,7 +1026,6 @@ export default function App() {
         ...(localNode.payload || { subtitle: '', summaryBullets: [] }),
         primaryLauncher,
         secondaryLauncher,
-        noMatchMessage: rankResult.noMatchMessage,
         rankDurationMs: rankResult.durationMs,
       };
       commitNewNode(localNode, true);
@@ -921,7 +1213,7 @@ export default function App() {
       if (isMobile) return;
       if (prev === undefined || Math.abs(prev - height) > 16) {
         setNodes((cur) => {
-          if (cur.length === 1 && prev === undefined) {
+          if (cur.length === 1) {
             window.requestAnimationFrame(() => fitNodes(cur));
             return cur;
           }
@@ -1009,6 +1301,12 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
+        if (savedToolsModalOpenRef.current) {
+          e.preventDefault();
+          savedToolsModalOpenRef.current = false;
+          setSavedToolsModalOpen(false);
+          return;
+        }
         if (apiKeyModalOpenRef.current) {
           e.preventDefault();
           apiKeyModalOpenRef.current = false;
@@ -1149,6 +1447,28 @@ export default function App() {
         );
       case 'sensitivity-sim':
         return <SensitivitySimulatorApp node={node} tier={tier} onOpenWhy={openWhy} />;
+      case 'parametric-tool':
+        return node.payload?.parametricSpec ? (
+          <ParametricToolApp
+            node={node}
+            spec={node.payload.parametricSpec}
+            tier={tier}
+            fallbackReason={node.payload.fallbackReason}
+            onOpenWhy={openWhy}
+            onInteract={() => handleNodeInteract(node.id)}
+          />
+        ) : null;
+      case 'sandboxed-tool':
+        return node.payload?.sandboxSpec ? (
+          <SandboxedSubApp
+            node={node}
+            spec={node.payload.sandboxSpec}
+            theme={theme}
+            tier={tier}
+            onOpenWhy={openWhy}
+            onInteract={() => handleNodeInteract(node.id)}
+          />
+        ) : null;
       case 'fog-clear-demo':
         return <FogClearDemoApp node={node} />;
       default:
@@ -1179,6 +1499,7 @@ export default function App() {
           onFit={() => fitNodes(nodes)}
           onExportJson={handleExportJson}
           onExportAlphaSummary={handleExportAlphaSummary}
+          onOpenSavedTools={() => setSavedToolsModalOpen(true)}
           onResetWorkspace={handleResetWorkspace}
           onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
           onGoHome={() => {
@@ -1244,6 +1565,8 @@ export default function App() {
                   onSetTier={handleSetTier}
                   onOpenBranch={handleOpenBranch}
                   onMeasureHeight={handleMeasureHeight}
+                  onSaveToolLocally={handleSaveToolLocally}
+                  onKeepEphemeral={handleKeepEphemeral}
                 >
                   {renderSubApp(node, tier)}
                 </CardShell>
@@ -1268,6 +1591,7 @@ export default function App() {
           hasActiveNode={Boolean(activeNodeId)}
           fetchStage={fetchStage}
           onSubmitPrompt={(text) => void handleSubmitPrompt(text)}
+          onCancel={handleCancelSynthesis}
           onSteer={handleSteer}
           onAttachFile={(file) => void handleAttachFile(file)}
         />
@@ -1290,6 +1614,24 @@ export default function App() {
           showToast(key ? 'DeepSeek key saved locally' : 'DeepSeek key removed');
         }}
         onClose={() => setApiKeyModalOpen(false)}
+      />
+
+      {/* Graduated Saved Local Sub-Apps Drawer */}
+      <SavedToolsModal
+        open={savedToolsModalOpen}
+        tools={savedTools.tools}
+        onClose={() => setSavedToolsModalOpen(false)}
+        onLaunch={(entry) => handleLaunchSavedTool(entry)}
+        onDelete={(toolId) => {
+          const next = deleteSavedTool(savedToolsRef.current, toolId);
+          savedToolsRef.current = next;
+          setSavedTools(next);
+          showToast('Deleted saved tool');
+        }}
+        onExportAll={() => {
+          exportSavedToolsJson(savedToolsRef.current);
+          showToast('Exported intentos-saved-tools-v1.json');
+        }}
       />
 
       {/* Subtle transient feedback toast */}

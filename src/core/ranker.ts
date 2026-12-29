@@ -236,7 +236,9 @@ function computeInputFitScore(manifest: SubAppManifest, input: DetectedInput): n
     (manifest.id === 'core.comparator' && /\b(compare|versus|vs|matrix|benchmark|h100|battery|lfp|pricing)\b/i.test(input.normalizedQuery)) ||
     (manifest.id === 'core.sensitivity' && /\b(sensitivity|curve|simulator|simulate|parametric|break-?even|churn|stress test|what-?if|utilization|retention)\b/i.test(input.normalizedQuery)) ||
     (manifest.id === 'core.csv_grid' && /\b(csv|tsv|grid|spreadsheet|table|unit economics|cohort|dataset)\b/i.test(input.normalizedQuery)) ||
-    (manifest.id === 'core.fog_clear' && /\b(clear fog|fog|camera|dehaze|optical|lens)\b/i.test(input.normalizedQuery));
+    (manifest.id === 'core.fog_clear' && /\b(clear fog|fog|camera|dehaze|optical|lens)\b/i.test(input.normalizedQuery)) ||
+    ((manifest.origin === 'saved_generated' || manifest.origin === 'ephemeral_generated') &&
+      manifest.triggers.some((t) => hasPhraseMatch(input.normalizedQuery, t.toLowerCase())));
 
   if (hasDomainSignal) {
     fit = Math.max(fit, 23);
