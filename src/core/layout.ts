@@ -4,8 +4,9 @@ export const DEFAULT_CARD_WIDTH = 960;
 export const DEFAULT_CARD_HEIGHT = 610;
 export const HORIZONTAL_GAP = 48;
 export const VERTICAL_GAP = 44;
-export const HEADER_CLEARANCE = 72;
-export const PILL_CLEARANCE = 112;
+export const HEADER_CLEARANCE = 76;
+export const PILL_CLEARANCE = 140;
+export const MAX_COLUMNS = 3;
 export const MAX_UNPINNED_NODES = 4;
 
 export function getNodeHeightEstimate(node: CanvasNode, measured?: Record<string, number>): number {
@@ -115,11 +116,17 @@ export function resolveOverlaps(
         const ra = { x: a.x, y: a.y, w: a.width || DEFAULT_CARD_WIDTH, h: ha };
         const rb = { x: b.x, y: b.y, w: b.width || DEFAULT_CARD_WIDTH, h: hb };
         if (rectsOverlap(ra, rb, 32)) {
-          // Shift the later/lower card cleanly downward or rightward based on smaller displacement
+          // Shift downward when pushing right would exceed MAX_COLUMNS, preventing wide off-screen sprawl
           const pushDown = ra.y + ra.h + VERTICAL_GAP - rb.y;
           const pushRight = ra.x + ra.w + HORIZONTAL_GAP - rb.x;
-          if (pushRight < pushDown && Math.abs(ra.y - rb.y) < 120) {
-            cloned[j].x = Math.round(ra.x + ra.w + HORIZONTAL_GAP);
+          const maxAllowedRightX = (MAX_COLUMNS - 1) * (DEFAULT_CARD_WIDTH + HORIZONTAL_GAP);
+          const candidateRightX = Math.round(ra.x + ra.w + HORIZONTAL_GAP);
+          if (
+            pushRight < pushDown &&
+            Math.abs(ra.y - rb.y) < 120 &&
+            candidateRightX <= maxAllowedRightX
+          ) {
+            cloned[j].x = candidateRightX;
           } else {
             cloned[j].y = Math.round(ra.y + ra.h + VERTICAL_GAP);
           }
@@ -161,7 +168,8 @@ export function computeFitCamera(
   nodes: CanvasNode[],
   viewportW: number,
   viewportH: number,
-  measuredHeights: Record<string, number>
+  measuredHeights: Record<string, number>,
+  measuredWidths?: Record<string, number>
 ): CameraState {
   if (nodes.length === 0 || viewportW === 0 || viewportH === 0) {
     return { panX: 0, panY: 0, zoom: 1 };
@@ -173,7 +181,10 @@ export function computeFitCamera(
   let maxY = -Infinity;
 
   for (const n of nodes) {
-    const w = n.width || DEFAULT_CARD_WIDTH;
+    const w =
+      (measuredWidths && measuredWidths[n.id] && measuredWidths[n.id] > 120
+        ? measuredWidths[n.id]
+        : n.width) || DEFAULT_CARD_WIDTH;
     const h = getNodeHeightEstimate(n, measuredHeights);
     minX = Math.min(minX, n.x);
     minY = Math.min(minY, n.y);
@@ -184,11 +195,11 @@ export function computeFitCamera(
   const contentW = Math.max(200, maxX - minX);
   const contentH = Math.max(200, maxY - minY);
 
-  const availW = Math.max(280, viewportW - 80);
-  const availH = Math.max(260, viewportH - HEADER_CLEARANCE - PILL_CLEARANCE - 28);
+  const availW = Math.max(240, viewportW - 64);
+  const availH = Math.max(220, viewportH - HEADER_CLEARANCE - PILL_CLEARANCE - 28);
 
   const rawZoom = Math.min(availW / contentW, availH / contentH);
-  const zoom = Number(Math.max(0.32, Math.min(1.0, rawZoom)).toFixed(3));
+  const zoom = Number(Math.max(0.15, Math.min(1.0, rawZoom)).toFixed(3));
 
   const centerWorldX = (minX + maxX) / 2;
   const centerWorldY = (minY + maxY) / 2;
@@ -259,10 +270,20 @@ export function enforceUnpinnedCap(
   return { nodes: nextNodes, dissolved: nextDissolved.slice(0, 12), pruned };
 }
 
-export function slugifyBranchKey(label: string): string {
+export function slugifyBranchKey(label: string, maxLen = 64): string {
   return label
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
+    .slice(0, maxLen);
+}
+
+/**
+ * Builds a collision-free branch key scoped to (sourceNodeId, branchType/label).
+ * Keeps the suffix intact even when the source identifier is long.
+ */
+export function buildScopedBranchKey(sourceNodeId: string, branchKindOrLabel: string): string {
+  const safeSource = slugifyBranchKey(sourceNodeId, 48) || 'root';
+  const safeSuffix = slugifyBranchKey(branchKindOrLabel, 24) || 'branch';
+  return `${safeSource}::${safeSuffix}`;
 }
